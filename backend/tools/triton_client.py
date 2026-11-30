@@ -331,6 +331,7 @@ def _post_filter_pipeline_infer(
     url: str,
     image_bytes: bytes,
     timeout_s: float | None = None,
+    params: dict[str, Any] | None = None,
 ) -> tuple[bytes, str]:
     """滤镜推理：发送裸流，响应为 image/jpeg 或 image/png 字节。
 
@@ -346,6 +347,7 @@ def _post_filter_pipeline_infer(
         url=url,
         timeout_s=read_timeout,
         log_ctx="filter pipeline",
+        params=params,
         data=image_bytes,
         headers={"Content-Type": "application/octet-stream"},
         enforce_circuit=False,
@@ -2390,22 +2392,26 @@ def infer_image_enhance(image_bytes: bytes) -> tuple[bytes, str]:
     return _post_filter_pipeline_infer(url, image_bytes)
 
 
-def infer_opencv_enhance(image_bytes: bytes) -> tuple[bytes, str]:
+def infer_opencv_enhance(image_bytes: bytes, mode: str = "x100") -> tuple[bytes, str]:
     """
-    x100 滤镜：multi_pipeline_server POST /opencv_enhance/infer（裸流）。
+    OpenCV 滤镜：multi_pipeline_server POST /opencv_enhance/infer（裸流）。
+    mode: x100 / x40，作为 query 传给下游。
     输入: 原始图片字节（jpg/png）
     输出: (增强后的图片字节, content_type)
     读超时默认 40s，不参与推理熔断。
     """
+    if mode not in {"x40", "x100"}:
+        raise ValueError(f"invalid opencv_enhance mode: {mode!r}")
     gpu_id, endpoint = _resolve_triton_route()
     url = _filter_pipeline_infer_url("opencv_enhance", endpoint=endpoint)
     logger.debug(
-        "infer_opencv_enhance route gpu_id=%s name=%s url=%s",
+        "infer_opencv_enhance route gpu_id=%s name=%s mode=%s url=%s",
         gpu_id,
         endpoint.get("name"),
+        mode,
         url,
     )
-    return _post_filter_pipeline_infer(url, image_bytes)
+    return _post_filter_pipeline_infer(url, image_bytes, params={"mode": mode})
 
 
 if __name__ == "__main__":

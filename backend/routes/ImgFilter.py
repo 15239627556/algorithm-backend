@@ -21,13 +21,13 @@ def _image_filter_response(
 
 @ImgFilter.post("/x100_img_filter", summary="x100 滤镜")
 def x100_img_filter(image_file: UploadFile = File(..., description="图像文件（.jpg格式）")):
-    """上传图片并应用 x100 滤镜（multi_pipeline opencv_enhance）。"""
+    """上传图片并应用 x100 滤镜（multi_pipeline opencv_enhance，mode=x100）。"""
     filename = image_file.filename or "enhanced.jpg"
     image_bytes = image_file.file.read()
     if not image_bytes:
         return JSONResponse(status_code=400, content={"message": "无效的图片文件"})
     try:
-        enhanced_bytes, content_type = infer_opencv_enhance(image_bytes)
+        enhanced_bytes, content_type = infer_opencv_enhance(image_bytes, mode="x100")
     except PipelineUnavailable as e:
         return JSONResponse(status_code=503, content={"message": str(e)})
     except Exception as e:
@@ -37,13 +37,13 @@ def x100_img_filter(image_file: UploadFile = File(..., description="图像文件
 
 @ImgFilter.post("/x40_img_filter_pt", summary="x40 超分辨率滤镜（普通模式）")
 def x40_img_filter_pt(image_file: UploadFile = File(..., description="图像文件（.jpg格式）")):
-    """上传图片并应用 x40 普通滤镜（multi_pipeline opencv_enhance）。"""
+    """上传图片并应用 x40 普通滤镜（multi_pipeline opencv_enhance，mode=x40）。"""
     filename = image_file.filename or "enhanced.jpg"
     image_bytes = image_file.file.read()
     if not image_bytes:
         return JSONResponse(status_code=400, content={"message": "无效的图片文件"})
     try:
-        enhanced_bytes, content_type = infer_opencv_enhance(image_bytes)
+        enhanced_bytes, content_type = infer_opencv_enhance(image_bytes, mode="x40")
     except PipelineUnavailable as e:
         return JSONResponse(status_code=503, content={"message": str(e)})
     except Exception as e:
