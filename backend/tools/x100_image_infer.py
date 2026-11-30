@@ -88,6 +88,15 @@ _DPI_TILE_MIN: dict[int, tuple[int, int]] = {
     357378: (2448, 2048),
     714756: (2048, 1536),
 }
+# Triton / multi_pipeline 对 images 动态轴常见下限；末块或缩放后不能低于此值。
+# 报错形如：expected ... between 640 and 800 but received 480
+_TRITON_INPUT_MIN_SIDE = 640
+
+
+def _effective_tile_min(min_w: int, min_h: int) -> tuple[int, int]:
+    """模型 min 与 Triton 输入下限取较大值，单张与小程序共用。"""
+    floor = int(_TRITON_INPUT_MIN_SIDE)
+    return max(int(min_w), floor), max(int(min_h), floor)
 
 
 def model_tile_limits(actual_dpi: int) -> tuple[int, int, int, int] | None:
@@ -125,19 +134,41 @@ def model_tile_min_limits(actual_dpi: int) -> tuple[int, int] | None:
     return min_w, min_h
 
 
-def dpi_needs_scale(input_dpi: int, model_dpi: int) -> bool:
-    """区间内且与实际模型 DPI 不同时需要缩放；区间外由校验层直接拒绝。"""
+def dpi_needs_scale(
+    input_dpi: int,
+    model_dpi: int,
+    *,
+    min_ratio: float | None = None,
+) -> bool:
+    """区间内且与实际模型 DPI 不同时需要缩放；区间外由校验层直接拒绝。
+
+    min_ratio: 相对模型 DPI 的容差。例如平扫传 0.5，表示偏差在 50% 以内
+    （model*0.5 ~ model*1.5）不缩放；超出该带且仍在 dpi_range 内才缩放。
+    单张默认 None，只要在 dpi_range 内且不等于模型 DPI 就缩放。
+    """
     req = LEGACY_DPI_MAP.get(int(input_dpi), int(input_dpi))
+    model = int(model_dpi)
     ranges = model_dpi_ranges()
-    rng = ranges.get(int(model_dpi))
+    rng = ranges.get(model)
     if rng is not None and not (rng[0] <= req <= rng[1]):
         return False
-    return req != int(model_dpi)
+    if req == model:
+        return False
+    if min_ratio is not None and model > 0:
+        # 0.5 以内：|input/model - 1| <= 0.5 → 不缩放
+        if abs(req / model - 1.0) <= float(min_ratio):
+            return False
+    return True
 
 
-def compute_dpi_scale_ratio(input_dpi: int, model_dpi: int) -> float:
+def compute_dpi_scale_ratio(
+    input_dpi: int,
+    model_dpi: int,
+    *,
+    min_ratio: float | None = None,
+) -> float:
     """DPI 在适用区间内时可缩放到实际模型 DPI。"""
-    if not dpi_needs_scale(input_dpi, model_dpi):
+    if not dpi_needs_scale(input_dpi, model_dpi, min_ratio=min_ratio):
         return 1.0
     return model_dpi / input_dpi
 
@@ -477,13 +508,20 @@ def infer_x100_on_bgr(
     gpu_id: int,
     max_w: int,
     max_h: int,
+    min_w: int = 0,
+    min_h: int = 0,
     test: bool = False,
     resolved: Any = None,
     route_dpi: int | None = None,
     no_cls: bool = False,
 ) -> dict[str, Any]:
-    """对单张 BGR 图推理：必要时按模型最大尺寸分块，返回 cell_list / cells。"""
+    """对单张 BGR 图推理：必要时按模型最大尺寸分块，返回 cell_list / cells。
+
+    分块时传入 min_tile，避免 DPI 缩放后末块过小（如 480）触发 Triton
+    ``images`` 动态轴下限（常见 >= 640）报错。与小程序猜档同一套切图逻辑。
+    """
     h, w = int(bgr.shape[0]), int(bgr.shape[1])
+    min_w, min_h = _effective_tile_min(min_w, min_h)
 
     def _run_infer(tile_bytes: bytes, *, filter_rbc_edge: bool = True) -> dict[str, Any]:
         # resolved / route_dpi 仅小程序强制档位时传入；平扫和单张保持原来的选模。
@@ -506,19 +544,34 @@ def infer_x100_on_bgr(
             **extra,
         )
 
-    # max_w/max_h <= 0 表示模型无尺寸上限，整图直接推理
+    def _ensure_min_and_infer(
+        img: np.ndarray,
+        *,
+        filter_rbc_edge: bool,
+    ) -> tuple[dict[str, Any], int, int]:
+        """低于 Triton/模型最小边时黑边补齐，返回 (infer结果, pad_x, pad_y)。"""
+        ih, iw = int(img.shape[0]), int(img.shape[1])
+        pad_x = pad_y = 0
+        send = img
+        if iw < min_w or ih < min_h:
+            send, pad_x, pad_y = pad_bgr_to_min(img, min_w, min_h)
+        return _run_infer(encode_bgr_jpeg(send), filter_rbc_edge=filter_rbc_edge), pad_x, pad_y
+
+    # max_w/max_h <= 0 表示模型无尺寸上限，整图直接推理（仍保证不低于 Triton 下限）
     if max_w <= 0 or max_h <= 0:
-        return _run_infer(encode_bgr_jpeg(bgr))
+        part, _, _ = _ensure_min_and_infer(bgr, filter_rbc_edge=True)
+        return part
 
     if w <= max_w and h <= max_h:
-        return _run_infer(encode_bgr_jpeg(bgr))
+        part, _, _ = _ensure_min_and_infer(bgr, filter_rbc_edge=True)
+        return part
 
-    ys = tile_ranges_1d(h, max_h, DEFAULT_TILE_OVERLAP)
-    xs = tile_ranges_1d(w, max_w, DEFAULT_TILE_OVERLAP)
+    ys = tile_ranges_1d(h, max_h, DEFAULT_TILE_OVERLAP, min_tile=min_h)
+    xs = tile_ranges_1d(w, max_w, DEFAULT_TILE_OVERLAP, min_tile=min_w)
     tile_count = len(ys) * len(xs)
     logger.info(
-        "x100 tiled infer: %dx%d -> %d tiles (overlap=%d, max=%dx%d)",
-        w, h, tile_count, DEFAULT_TILE_OVERLAP, max_w, max_h,
+        "x100 tiled infer: %dx%d -> %d tiles (overlap=%d, max=%dx%d, min=%dx%d)",
+        w, h, tile_count, DEFAULT_TILE_OVERLAP, max_w, max_h, min_w, min_h,
     )
 
     cell_lists: dict[tuple[int, int, int, int], list[dict[str, Any]]] = {}
@@ -532,23 +585,30 @@ def infer_x100_on_bgr(
             if crop.size == 0:
                 cell_lists[(y0, y1, x0, x1)] = []
                 continue
-            part = _run_infer(encode_bgr_jpeg(crop), filter_rbc_edge=False)
+            part, pad_x, pad_y = _ensure_min_and_infer(crop, filter_rbc_edge=False)
+            if pad_x or pad_y:
+                logger.info(
+                    "x100 tile pad at (%d,%d) pad=(%d,%d) size=%dx%d",
+                    x0, y0, pad_x, pad_y, x1 - x0, y1 - y0,
+                )
             warning = warning or part.get("warning")
             raw_list = part.get("cell_list") or []
             cells = part.get("cells") or []
             cl: list[dict[str, Any]] = [x for x in raw_list if isinstance(x, dict)]
             if not cl and cells:
                 cl = _cells_to_cell_list(cells)
+            if pad_x or pad_y:
+                cl = map_cell_list_from_pad(cl, pad_x, pad_y)
             cell_lists[(y0, y1, x0, x1)] = cl
             wbc_pixel_count += int(part.get("wbc_pixel_count") or 0)
             red_pixel_count += int(part.get("red_pixel_count") or 0)
             for row in part.get("scores") or []:
                 if isinstance(row, (list, tuple)) and len(row) >= 4:
                     mapped = list(row)
-                    mapped[0] = float(mapped[0]) + x0
-                    mapped[1] = float(mapped[1]) + y0
-                    mapped[2] = float(mapped[2]) + x0
-                    mapped[3] = float(mapped[3]) + y0
+                    mapped[0] = float(mapped[0]) - pad_x + x0
+                    mapped[1] = float(mapped[1]) - pad_y + y0
+                    mapped[2] = float(mapped[2]) - pad_x + x0
+                    mapped[3] = float(mapped[3]) - pad_y + y0
                     scores_out.append(mapped)
                 else:
                     scores_out.append(row)
@@ -576,11 +636,13 @@ def prepare_x100_bgr(
     *,
     allow_dpi_scale: bool = True,
     scale_ratio: float | None = None,
+    dpi_scale_min_ratio: float | None = None,
 ) -> tuple[np.ndarray, int, int, float, int, int, int, int, int]:
     """
     解码、按 DPI 比值缩放，并在必要时黑底居中填充至模型最小尺寸。
     返回 (bgr, orig_w, orig_h, scale_ratio, model_dpi, max_w, max_h, pad_x, pad_y)。
     scale_ratio 已给定时直接使用，不再按 dpi_range 重算。
+    dpi_scale_min_ratio: 传给 compute_dpi_scale_ratio；平扫 0.5 表示 50% 以内不缩放。
     """
     model_dpi = int(actual_dpi)
     limits = model_tile_limits(model_dpi)
@@ -595,7 +657,13 @@ def prepare_x100_bgr(
 
     orig_h, orig_w = int(bgr.shape[0]), int(bgr.shape[1])
     if scale_ratio is None:
-        scale_ratio = compute_dpi_scale_ratio(input_dpi, model_dpi) if allow_dpi_scale else 1.0
+        scale_ratio = (
+            compute_dpi_scale_ratio(
+                input_dpi, model_dpi, min_ratio=dpi_scale_min_ratio,
+            )
+            if allow_dpi_scale
+            else 1.0
+        )
     else:
         scale_ratio = float(scale_ratio)
     if scale_ratio != 1.0:
@@ -604,6 +672,11 @@ def prepare_x100_bgr(
     pad_x, pad_y = 0, 0
     if limits is not None:
         _, _, min_w, min_h = limits
+        min_w, min_h = _effective_tile_min(min_w, min_h)
+        bgr, pad_x, pad_y = pad_bgr_to_min(bgr, min_w, min_h)
+    else:
+        # 无 max_src 的模型（如部分 CF）仍需满足 Triton 输入下限
+        min_w, min_h = _effective_tile_min(0, 0)
         bgr, pad_x, pad_y = pad_bgr_to_min(bgr, min_w, min_h)
 
     return bgr, orig_w, orig_h, scale_ratio, model_dpi, max_w, max_h, pad_x, pad_y
@@ -685,6 +758,7 @@ def run_cell_image_infer(
     gpu_id: int | None = None,
     ensure_loaded: bool = True,
     allow_dpi_scale: bool = True,
+    dpi_scale_min_ratio: float | None = None,
     force_model_dpi: int | None = None,
     include_single_only: bool = False,
     no_cls: bool = False,
@@ -701,7 +775,9 @@ def run_cell_image_infer(
 
     ensure_loaded: True 时推理前 load_models（已 READY 的跳过）。平扫瓦片也要开，
     否则推理服务重启后 create_task 的预热失效，upload_image 会报模型未加载。
-    allow_dpi_scale: 平扫传 False，尺寸合适时原图直送，跳过解码/缩放/重编码。
+    allow_dpi_scale: 是否按 DPI 比值缩放。单张默认 True；平扫开启时配合
+    dpi_scale_min_ratio=0.5（相对模型偏差在 50% 以内不缩放）。
+    dpi_scale_min_ratio: 相对容差，None 表示仅受 dpi_range 约束（单张）。
     force_model_dpi: 忽略 dpi_range，只加载该 actual_dpi 的模型，并按比值强制缩放。
     include_single_only: 单张识别才加载 single_only 分类器（如 LOWRES-WBC-CLS）。
     平扫保持 False，只定位。可选分类器不存在时跳过，结果退回定位。
@@ -785,11 +861,19 @@ def run_cell_image_infer(
         max_w, max_h, min_w, min_h = 0, 0, 0, 0
     else:
         max_w, max_h, min_w, min_h = limits
+    # 单张 / 小程序猜档共用：min 至少达到 Triton images 动态轴下限
+    min_w, min_h = _effective_tile_min(min_w, min_h)
 
     if forced_dpi is not None:
         scale_ratio = compute_force_dpi_scale_ratio(input_dpi, model_dpi)
     else:
-        scale_ratio = compute_dpi_scale_ratio(input_dpi, model_dpi) if allow_dpi_scale else 1.0
+        scale_ratio = (
+            compute_dpi_scale_ratio(
+                input_dpi, model_dpi, min_ratio=dpi_scale_min_ratio,
+            )
+            if allow_dpi_scale
+            else 1.0
+        )
     peeked = peek_image_size(image_bytes)
     use_original_bytes = False
     pad_x, pad_y = 0, 0
@@ -809,6 +893,7 @@ def run_cell_image_infer(
                 model_dpi,
                 allow_dpi_scale=allow_dpi_scale,
                 scale_ratio=scale_ratio,
+                dpi_scale_min_ratio=dpi_scale_min_ratio,
             )
         except ValueError as e:
             return {"ok": False, "error": str(e)}
@@ -858,6 +943,8 @@ def run_cell_image_infer(
                 gpu_id=gpu_id,
                 max_w=max_w,
                 max_h=max_h,
+                min_w=min_w,
+                min_h=min_h,
                 test=test,
                 **force_kwargs,
             )

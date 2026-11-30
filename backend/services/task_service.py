@@ -930,6 +930,8 @@ class TaskService:
         smear_type = info.get('smear_type', 'BM')
         target_cell_types = info.get('target_cell_types', '')
 
+        # 与单张 analyze_cell_image 共用 run_cell_image_infer：
+        # DPI 缩放后若小于模型 min → 黑边补齐；大于 max → 按 max 切块（重叠 30px，末块保 min）。
         result = run_cell_image_infer(
             image_bytes,
             dpi,
@@ -940,7 +942,9 @@ class TaskService:
             # 已加载则跳过，推理服务重启后自动补加载。
             # 平扫不加载 LOWRES-WBC-CLS，只定位。
             ensure_loaded=True,
-            allow_dpi_scale=False,
+            # 平扫：dpi_range 内可缩放，但相对模型 DPI 偏差在 50% 以内不缩放。
+            allow_dpi_scale=True,
+            dpi_scale_min_ratio=0.5,
             include_single_only=False,
         )
         if not result.get("ok"):
