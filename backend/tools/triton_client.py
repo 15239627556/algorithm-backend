@@ -102,6 +102,8 @@ _PIPELINE_INFER_URL_RAW = (
 )
 
 PIPELINE_HTTP_TIMEOUT_S = float(os.environ.get("PIPELINE_HTTP_TIMEOUT_S", "10"))
+# 滤镜（opencv_enhance / image_enhance）多在 CPU 跑，读超时单独放宽；不参与推理熔断。
+FILTER_PIPELINE_HTTP_TIMEOUT_S = float(os.environ.get("FILTER_PIPELINE_HTTP_TIMEOUT_S", "40"))
 
 # cell_analysis 模型固定输入尺寸；不足时居中补 RGB(230,230,230)
 _CELL_ANALYSIS_TARGET_W = 2448
@@ -114,6 +116,10 @@ PIPELINE_HTTP_CONNECT_TIMEOUT_S = float(os.environ.get("PIPELINE_HTTP_CONNECT_TI
 _PIPELINE_HTTP_CONNECT_RETRIES = int(os.environ.get("PIPELINE_HTTP_CONNECT_RETRIES", "2"))
 # pipeline POST 应用层重试次数（含首次，默认最多 3 次）：连接失败或超时。
 _PIPELINE_HTTP_POST_MAX_ATTEMPTS = int(os.environ.get("PIPELINE_HTTP_POST_MAX_ATTEMPTS", "3"))
+# 滤镜 POST 重试次数（含首次）；CPU 慢，默认只试 1 次，避免叠成数分钟。
+_FILTER_PIPELINE_HTTP_POST_MAX_ATTEMPTS = int(
+    os.environ.get("FILTER_PIPELINE_HTTP_POST_MAX_ATTEMPTS", "1")
+)
 # 连接池：按 host 复用；需 ≥ Web 侧并发（双端点轮询时每端各占一半）。
 # 默认与 THREAD_POOL_SIZE 同量级，否则线程多了也只会在 urllib3 池里排队。
 _PIPELINE_HTTP_POOL_CONNECTIONS = int(os.environ.get("PIPELINE_HTTP_POOL_CONNECTIONS", "32"))
@@ -187,22 +193,33 @@ def _pipeline_session_post(
     headers: dict[str, str] | None = None,
     files: dict[str, Any] | None = None,
     test: bool = False,
+    enforce_circuit: bool = True,
+    max_attempts: int | None = None,
 ) -> requests.Response:
     """
-    推理 POST：超时 10s（可配）内最多 3 次；三次仍超时则熔断并重启推理服务。
-    熔断期间拒绝全部后续请求，直到所有卡 /health ready。
-    test=True 时跳过请求，直接熔断并重启推理服务。
+    推理 POST：超时内最多重试若干次。
+    enforce_circuit=True（细胞检测默认）：受熔断约束；连续超时则熔断并重启推理服务。
+    enforce_circuit=False（滤镜）：不检查/不触发熔断，超时只当普通请求失败。
+    test=True 时跳过请求，直接熔断并重启推理服务（仅 enforce_circuit 时有意义）。
     """
-    assert_inference_allowed()
+    attempts = int(
+        max_attempts if max_attempts is not None else _PIPELINE_HTTP_POST_MAX_ATTEMPTS
+    )
+    attempts = max(1, attempts)
+    if enforce_circuit:
+        assert_inference_allowed()
     if test:
-        trip_on_timeout(url=url)
-        raise PipelineUnavailable(
-            f"{log_ctx} 测试熔断：已触发全部推理服务重启，暂不接收图片推理"
-        )
+        if enforce_circuit:
+            trip_on_timeout(url=url)
+            raise PipelineUnavailable(
+                f"{log_ctx} 测试熔断：已触发全部推理服务重启，暂不接收图片推理"
+            )
+        raise RuntimeError(f"{log_ctx} test=True 但未启用熔断，拒绝空跑")
     last_timeout: requests.exceptions.Timeout | None = None
     last_conn: requests.exceptions.ConnectionError | None = None
-    for attempt in range(1, _PIPELINE_HTTP_POST_MAX_ATTEMPTS + 1):
-        assert_inference_allowed()
+    for attempt in range(1, attempts + 1):
+        if enforce_circuit:
+            assert_inference_allowed()
         try:
             return _get_pipeline_session().post(
                 url,
@@ -218,7 +235,7 @@ def _pipeline_session_post(
                 "%s 超时 (attempt %d/%d, timeout=%ss): %s",
                 log_ctx,
                 attempt,
-                _PIPELINE_HTTP_POST_MAX_ATTEMPTS,
+                attempts,
                 timeout_s,
                 e,
             )
@@ -229,24 +246,28 @@ def _pipeline_session_post(
                 "%s 连接失败 (attempt %d/%d): %s",
                 log_ctx,
                 attempt,
-                _PIPELINE_HTTP_POST_MAX_ATTEMPTS,
+                attempts,
                 e,
             )
             _reset_pipeline_session()
-            if attempt < _PIPELINE_HTTP_POST_MAX_ATTEMPTS:
+            if attempt < attempts:
                 time.sleep(0.5 * attempt)
         except requests.exceptions.RequestException as e:
             raise RuntimeError(f"{log_ctx} 请求失败: {e}") from e
 
     if last_timeout is not None:
-        trip_on_timeout(url=url)
-        raise PipelineUnavailable(
-            f"{log_ctx} 连续超时 {_PIPELINE_HTTP_POST_MAX_ATTEMPTS} 次，"
-            "已触发全部推理服务重启，暂不接收图片推理"
+        if enforce_circuit:
+            trip_on_timeout(url=url)
+            raise PipelineUnavailable(
+                f"{log_ctx} 连续超时 {attempts} 次，"
+                "已触发全部推理服务重启，暂不接收图片推理"
+            ) from last_timeout
+        raise RuntimeError(
+            f"{log_ctx} 连续超时 {attempts} 次（timeout={timeout_s}s）: {last_timeout}"
         ) from last_timeout
     if last_conn is not None:
         raise RuntimeError(
-            f"{log_ctx} 请求失败（已重试 {_PIPELINE_HTTP_POST_MAX_ATTEMPTS} 次）: {last_conn}"
+            f"{log_ctx} 请求失败（已重试 {attempts} 次）: {last_conn}"
         ) from last_conn
     raise RuntimeError(f"{log_ctx} 请求失败")
 
@@ -309,18 +330,26 @@ def _filter_pipeline_infer_url(target: str, endpoint: dict | None = None) -> str
 def _post_filter_pipeline_infer(
     url: str,
     image_bytes: bytes,
-    timeout_s: float,
+    timeout_s: float | None = None,
 ) -> tuple[bytes, str]:
-    """滤镜推理：发送裸流，响应为 image/jpeg 或 image/png 字节。"""
+    """滤镜推理：发送裸流，响应为 image/jpeg 或 image/png 字节。
+
+    默认 40s 读超时，不检查也不触发推理熔断（CPU 滤镜与 GPU 检测解耦）。
+    """
     if not url.lower().startswith("http"):
         url = f"http://{url}"
+    read_timeout = (
+        float(timeout_s) if timeout_s is not None else FILTER_PIPELINE_HTTP_TIMEOUT_S
+    )
 
     resp = _pipeline_session_post(
         url=url,
-        timeout_s=timeout_s,
+        timeout_s=read_timeout,
         log_ctx="filter pipeline",
         data=image_bytes,
         headers={"Content-Type": "application/octet-stream"},
+        enforce_circuit=False,
+        max_attempts=_FILTER_PIPELINE_HTTP_POST_MAX_ATTEMPTS,
     )
     if resp.status_code >= 400:
         try:
@@ -2347,6 +2376,7 @@ def infer_image_enhance(image_bytes: bytes) -> tuple[bytes, str]:
     """
     x40 深度学习滤镜：multi_pipeline_server POST /image_enhance/infer（裸流）。
     推理前先 ensure_model_loaded(Image_enhance_pipeline)，与检测模型共用 LRU。
+    读超时默认 40s，不参与推理熔断。
     """
     gpu_id, endpoint = _resolve_triton_route()
     _ensure_filter_model_loaded(endpoint, gpu_id, "image_enhance")
@@ -2357,7 +2387,7 @@ def infer_image_enhance(image_bytes: bytes) -> tuple[bytes, str]:
         endpoint.get("name"),
         url,
     )
-    return _post_filter_pipeline_infer(url, image_bytes, PIPELINE_HTTP_TIMEOUT_S)
+    return _post_filter_pipeline_infer(url, image_bytes)
 
 
 def infer_opencv_enhance(image_bytes: bytes) -> tuple[bytes, str]:
@@ -2365,6 +2395,7 @@ def infer_opencv_enhance(image_bytes: bytes) -> tuple[bytes, str]:
     x100 滤镜：multi_pipeline_server POST /opencv_enhance/infer（裸流）。
     输入: 原始图片字节（jpg/png）
     输出: (增强后的图片字节, content_type)
+    读超时默认 40s，不参与推理熔断。
     """
     gpu_id, endpoint = _resolve_triton_route()
     url = _filter_pipeline_infer_url("opencv_enhance", endpoint=endpoint)
@@ -2374,7 +2405,7 @@ def infer_opencv_enhance(image_bytes: bytes) -> tuple[bytes, str]:
         endpoint.get("name"),
         url,
     )
-    return _post_filter_pipeline_infer(url, image_bytes, PIPELINE_HTTP_TIMEOUT_S)
+    return _post_filter_pipeline_infer(url, image_bytes)
 
 
 if __name__ == "__main__":
