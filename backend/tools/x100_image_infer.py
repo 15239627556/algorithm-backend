@@ -789,6 +789,7 @@ def run_cell_image_infer(
     仅小程序最终结果打开，单张和平扫仍用距边 1 像素或 5 像素 / 靠边 1% 细长框规则。
     skip_post_filters_if_cells_le: 细胞数小于等于该值时跳过事后过滤，避免过滤后变 0。
     小程序传 2；单张/平扫默认 None，始终按规则过滤。
+    target_cell_types 解析后仅为 MEG 时强制关闭事后过滤（忽略 edge_cell_filter）。
     """
     try:
         assert_inference_allowed()
@@ -833,6 +834,10 @@ def run_cell_image_infer(
     requested = _parse_cell_types(target_cell_types)
     if not requested:
         return {"ok": False, "error": "target_cell_types cannot be empty"}
+    # 仅 MEG 时不做边缘/细长框等事后过滤（edge_cell_filter 无论 true/false 均跳过）
+    if requested == {"MEG"}:
+        apply_post_filters = False
+        edge_cell_filter = False
     covered: set[str] = set()
     for spec in resolved.detection:
         covered |= spec.targets
