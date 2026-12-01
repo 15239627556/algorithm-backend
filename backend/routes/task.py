@@ -568,7 +568,10 @@ def analyze_cell_image(
     ),
     edge_cell_filter: Optional[str] = Form(
         "true",
-        description="是否过滤边缘细胞，默认 true；可传 false/0/off；target_cell_types 仅为 MEG 时忽略该参数，不过滤",
+        description=(
+            "是否过滤边缘细胞，默认 true；可传 false/0/off；"
+            "仅为 MEG 时：靠边1%且长宽比>=4，或宽高均<10µm"
+        ),
     ),
     test: Optional[str] = Form(
         "false",
@@ -604,7 +607,7 @@ def analyze_cell_image(
         "低倍分类模型不存在时该档只返回定位。"
         "猜档和最终识别都按模型最大尺寸切整图。"
         "完整结果按长宽比 >= 1.5 做细长框过滤；细胞数小于等于 2 时跳过过滤，避免结果变空。"
-        "target_cell_types 仅为 MEG 时不做细长框/边缘过滤。"
+        "仅为 MEG 时改用：靠边1%且长宽比>=4，或宽高均<10µm。"
         "不做 714756 小于 6 微米的有核过滤。"
         "按细胞 20 微米、框宽高中位数均值反推 DPI，小于等于 350000 时返回像素不足 warning。"
         "最多返回 100 个细胞，留离原图中心最近的。"
@@ -614,7 +617,7 @@ def analyze_cell_image_miniapp(
     image_file: UploadFile = File(..., description="图像文件（.jpg格式）"),
     target_cell_types: str = Form(
         "WBC",
-        description="目标细胞类型，默认 WBC；仅为 MEG 时不做细长框/边缘过滤",
+        description="目标细胞类型，默认 WBC；仅为 MEG 时用靠边1%且长宽比>=4或宽高均<10µm过滤",
     ),
     smear_type: str = Form(
         "BM",

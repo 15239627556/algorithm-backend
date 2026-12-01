@@ -34,6 +34,7 @@ from backend.tools.filter_edge_incomplete_cells import (
     filter_cell_dicts_edge_elongated_1pct,
     filter_cell_dicts_edge_incomplete,
     filter_cell_dicts_elongated_aspect,
+    filter_cell_dicts_meg,
     filter_cell_dicts_small_wbc_714756,
 )
 from backend.tools.model_control import (
@@ -713,9 +714,19 @@ def _apply_post_filters(
     small_wbc_filter: bool = True,
     use_edge_1pct: bool = False,
     use_elongated_aspect: bool = False,
+    use_meg_filter: bool = False,
 ) -> list[dict[str, Any]]:
     if not cell_list:
         return cell_list
+    # 仅 MEG：靠边 1% 且长宽比>=4，或宽高均 <10µm
+    if use_meg_filter:
+        if not edge_cell_filter:
+            return cell_list
+        try:
+            return filter_cell_dicts_meg(cell_list, orig_w, orig_h, input_dpi)
+        except Exception as e:
+            logger.warning("meg filter skipped: %s", e)
+            return cell_list
     if use_elongated_aspect:
         try:
             cell_list = filter_cell_dicts_elongated_aspect(cell_list)
@@ -789,7 +800,8 @@ def run_cell_image_infer(
     仅小程序最终结果打开，单张和平扫仍用距边 1 像素或 5 像素 / 靠边 1% 细长框规则。
     skip_post_filters_if_cells_le: 细胞数小于等于该值时跳过事后过滤，避免过滤后变 0。
     小程序传 2；单张/平扫默认 None，始终按规则过滤。
-    target_cell_types 解析后仅为 MEG 时强制关闭事后过滤（忽略 edge_cell_filter）。
+    target_cell_types 解析后仅为 MEG 时改用 MEG 规则：靠边 1% 且长宽比>=4，
+    或宽高均 <10µm；仍受 edge_cell_filter 控制（小程序无该参数时默认开启）。
     """
     try:
         assert_inference_allowed()
@@ -834,10 +846,10 @@ def run_cell_image_infer(
     requested = _parse_cell_types(target_cell_types)
     if not requested:
         return {"ok": False, "error": "target_cell_types cannot be empty"}
-    # 仅 MEG 时不做边缘/细长框等事后过滤（edge_cell_filter 无论 true/false 均跳过）
-    if requested == {"MEG"}:
-        apply_post_filters = False
-        edge_cell_filter = False
+    meg_only = requested == {"MEG"}
+    # 小程序最终结果默认 use_elongated_aspect=True；仅 MEG 时改走 MEG 专用规则
+    if meg_only and use_elongated_aspect:
+        edge_cell_filter = True
     covered: set[str] = set()
     for spec in resolved.detection:
         covered |= spec.targets
@@ -985,11 +997,16 @@ def run_cell_image_infer(
                 orig_w=orig_w,
                 orig_h=orig_h,
                 input_dpi=input_dpi,
-                use_714756_filter=use_714756_filter,
-                edge_cell_filter=False if use_714756_filter else edge_cell_filter,
+                use_714756_filter=False if meg_only else use_714756_filter,
+                edge_cell_filter=(
+                    edge_cell_filter
+                    if meg_only
+                    else (False if use_714756_filter else edge_cell_filter)
+                ),
                 small_wbc_filter=apply_small_wbc_filter,
-                use_edge_1pct=use_edge_1pct,
-                use_elongated_aspect=use_elongated_aspect,
+                use_edge_1pct=False if meg_only else use_edge_1pct,
+                use_elongated_aspect=False if meg_only else use_elongated_aspect,
+                use_meg_filter=meg_only,
             )
             keep = {_bbox_key(d) for d in cell_list}
             cells = [
