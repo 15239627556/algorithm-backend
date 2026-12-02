@@ -215,7 +215,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.6"
+sufa_version = "v1.1.7"
 # 是否显示文档
 is_doc = True
 
