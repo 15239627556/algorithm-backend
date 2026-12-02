@@ -70,6 +70,13 @@ if _plt_switch_raw is None:
 else:
     plt_switch = _plt_switch_raw.strip().lower() not in ("0", "false", "no", "off", "")
 
+# 平扫任务MEG分类开关，默认打开
+meg_switch = os.environ.get("MEG_SWITCH", "true")
+if meg_switch is None:
+    meg_switch = True
+else:
+    meg_switch = meg_switch.strip().lower() not in ("0", "false", "no", "off", "")
+
 # 是否保存热力图，默认关闭
 save_heatmap = os.environ.get("SAVE_HEATMAP", "false").strip().lower() not in ("0", "false", "no", "off", "")
 
@@ -208,7 +215,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.5"
+sufa_version = "v1.1.6"
 # 是否显示文档
 is_doc = True
 

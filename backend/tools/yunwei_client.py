@@ -62,6 +62,12 @@ _SPECS: tuple[dict[str, Any], ...] = (
     {"attr": "rbc_switch", "env": "RBC_SWITCH", "kind": "bool", "patch": ()},
     {"attr": "plt_switch", "env": "PLT_SWITCH", "kind": "bool", "patch": ()},
     {
+        "attr": "meg_switch",
+        "env": "MEG_SWITCH",
+        "kind": "bool",
+        "patch": (("backend.services.task_service", "meg_switch"),),
+    },
+    {
         "attr": "max_memory",
         "env": "MAX_MEMORY",
         "kind": "int",

@@ -2014,7 +2014,7 @@ def _post_unified_pipeline_infer(
     algorithm_types: str,
     endpoint: dict,
     test: bool = False,
-    no_cls: bool = False,
+    no_cls: bool | None = None,
     include_cscore: bool = False,
 ) -> dict[str, Any]:
     """POST /infer：multipart 传 image + dpi(actual_dpi) + slide_type + task。"""
@@ -2030,15 +2030,16 @@ def _post_unified_pipeline_infer(
         "slide_type": slide_type,
         "task": task,
     }
-    if no_cls:
-        extra_form["no_cls"] = "true"
+    # 推理端 no_cls 为字符串：true=不做分类，false=做分类；None 表示不传该字段
+    if no_cls is not None:
+        extra_form["no_cls"] = "true" if no_cls else "false"
     logger.debug(
         "unified /infer url=%s dpi=%s slide_type=%s task=%s no_cls=%s",
         url,
         route_dpi,
         slide_type,
         task,
-        no_cls,
+        extra_form.get("no_cls"),
     )
     return _post_multipart_pipeline_infer(
         url,
@@ -2070,7 +2071,7 @@ def infer(
     test: bool = False,
     resolved: Optional[ResolvedModels] = None,
     route_dpi: Optional[int] = None,
-    no_cls: bool = False,
+    no_cls: bool | None = None,
     filter_rbc_edge: bool = True,
 ) -> dict:
     """

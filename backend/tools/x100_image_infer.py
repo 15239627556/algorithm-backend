@@ -514,7 +514,7 @@ def infer_x100_on_bgr(
     test: bool = False,
     resolved: Any = None,
     route_dpi: int | None = None,
-    no_cls: bool = False,
+    no_cls: bool | None = None,
 ) -> dict[str, Any]:
     """对单张 BGR 图推理：必要时按模型最大尺寸分块，返回 cell_list / cells。
 
@@ -531,8 +531,8 @@ def infer_x100_on_bgr(
             extra["resolved"] = resolved
         if route_dpi is not None:
             extra["route_dpi"] = route_dpi
-        if no_cls:
-            extra["no_cls"] = True
+        if no_cls is not None:
+            extra["no_cls"] = no_cls
         extra["filter_rbc_edge"] = filter_rbc_edge
         return infer(
             tile_bytes,
@@ -772,7 +772,7 @@ def run_cell_image_infer(
     dpi_scale_min_ratio: float | None = None,
     force_model_dpi: int | None = None,
     include_single_only: bool = False,
-    no_cls: bool = False,
+    no_cls: bool | None = None,
     apply_post_filters: bool = True,
     apply_small_wbc_filter: bool = True,
     use_edge_1pct: bool = False,
@@ -792,7 +792,8 @@ def run_cell_image_infer(
     force_model_dpi: 忽略 dpi_range，只加载该 actual_dpi 的模型，并按比值强制缩放。
     include_single_only: 单张识别才加载 single_only 分类器（如 LOWRES-WBC-CLS）。
     平扫保持 False，只定位。可选分类器不存在时跳过，结果退回定位。
-    no_cls: 为 True 时请求带 no_cls=true，只返回定位框。
+    no_cls: 显式传入时，请求带字符串 no_cls（true=不做分类，false=做分类）；
+    None 表示不传该字段（单张/小程序默认）。平扫由 meg_switch 决定。
     apply_post_filters: 为 False 时不做靠边过滤和 714756 过小有核过滤。
     apply_small_wbc_filter: 为 False 时仍做靠边过滤，但跳过 714756 宽和高都小于 6 微米的有核、脑脊液过滤。
     use_edge_1pct: 为 True 且不是 714756 模型时，靠边过滤改用原图 1% 且长宽比 >= 1.5。
@@ -921,8 +922,8 @@ def run_cell_image_infer(
         "resolved": resolved,
         "route_dpi": model_dpi,
     }
-    if no_cls:
-        force_kwargs["no_cls"] = True
+    if no_cls is not None:
+        force_kwargs["no_cls"] = no_cls
     use_714756_filter = any(spec.actual_dpi == 714756 for spec in resolved.detection)
 
     if gpu_id is None:

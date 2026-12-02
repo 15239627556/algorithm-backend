@@ -17,6 +17,7 @@ from config import (
     UPLOADS_MAX_NPZ,
     UPLOADS_MAX_PROJECT_JSON,
     cellularity_file_path_prefix,
+    meg_switch,
     save_heatmap as default_save_heatmap,
 )
 
@@ -932,6 +933,7 @@ class TaskService:
 
         # 与单张 analyze_cell_image 共用 run_cell_image_infer：
         # DPI 缩放后若小于模型 min → 黑边补齐；大于 max → 按 max 切块（重叠 30px，末块保 min）。
+        # meg_switch：平扫 MEG 分类开关 → 推理端字符串 no_cls（true=不做分类，false=做分类）
         result = run_cell_image_infer(
             image_bytes,
             dpi,
@@ -940,12 +942,13 @@ class TaskService:
             filename=filename,
             edge_cell_filter=False,
             # 已加载则跳过，推理服务重启后自动补加载。
-            # 平扫不加载 LOWRES-WBC-CLS，只定位。
+            # 平扫不加载 LOWRES-WBC-CLS（include_single_only=False）。
             ensure_loaded=True,
             # 平扫：dpi_range 内可缩放，但相对模型 DPI 偏差在 50% 以内不缩放。
             allow_dpi_scale=True,
             dpi_scale_min_ratio=0.5,
             include_single_only=False,
+            no_cls=not meg_switch,
         )
         if not result.get("ok"):
             err = result.get("error") or "infer failed"
