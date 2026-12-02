@@ -211,7 +211,7 @@ UPLOADS_MAX_PROJECT_JSON = max(1, int(os.environ.get("UPLOADS_MAX_PROJECT_JSON",
 # ========== 运维平台（Eureka + 统一配置）==========
 # 注册中心地址。默认关闭注册；需要接入时用环境变量 YUNWEI_PLAT 配置，例如 http://192.168.31.80:9000/
 # 算法名确定后不要改：Eureka 的 app 用这里的大写名，vipAddress 和配置路径用它的小写。
-yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
+yunwei_plat = os.environ.get("YUNWEI_PLAT", "http://192.168.31.80:9000/").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
@@ -224,8 +224,8 @@ yunwei_profile = os.environ.get("YUNWEI_PROFILE", "dev").strip() or "dev"
 yunwei_label = os.environ.get("YUNWEI_LABEL", "master").strip() or "master"
 # 拉取配置的应用名，与算法名相同：/{app}/{profile}/{label}
 yunwei_config_app = sufa_name
-# 后续鉴权。为空则不发送；有值后注册、心跳、查实例、拉配置都带 X-Micro-Token。
-yunwei_micro_token = os.environ.get("X_MICRO_TOKEN", "").strip()
+# 后续鉴权。为空则不发送；有值后注册、心跳、查实例、拉配置都带 Authorization。
+yunwei_micro_token = os.environ.get("X_MICRO_TOKEN", "eu-nA8Gn4fWa6kSz3WyzB86d").strip()
 yunwei_user = os.environ.get("YUNWEI_USER", "").strip()
 yunwei_password = os.environ.get("YUNWEI_PASSWORD", "")
 # metadata.zone。不填则写 default。

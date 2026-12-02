@@ -10,7 +10,7 @@
 等待 yunwei_drain_seconds，再 DELETE。
 
 多 worker 时只用一把文件锁，避免同一个 instanceId 被反复注销。
-X-Micro-Token 只在 config.yunwei_micro_token 非空时附带。
+Authorization 只在 config.yunwei_micro_token 非空时附带。
 """
 from __future__ import annotations
 
@@ -681,7 +681,9 @@ class YunweiClient:
             headers["Content-Type"] = "application/json"
         token = cfg.yunwei_micro_token
         if token:
-            headers["X-Micro-Token"] = token
+            headers["Authorization"] = (
+                token if token.lower().startswith("bearer ") else f"Bearer {token}"
+            )
         return headers
 
     def _auth(self) -> tuple[str, str] | None:
