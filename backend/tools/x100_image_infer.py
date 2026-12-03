@@ -793,7 +793,7 @@ def run_cell_image_infer(
     include_single_only: 单张识别才加载 single_only 分类器（如 LOWRES-WBC-CLS）。
     平扫保持 False，只定位。可选分类器不存在时跳过，结果退回定位。
     no_cls: 显式传入时，请求带字符串 no_cls（true=不做分类，false=做分类）；
-    None 表示不传该字段（单张/小程序默认）。平扫由 meg_switch 决定。
+    None 表示不传该字段。平扫与单张均由 meg_switch 决定；小程序猜档等可另行传入。
     apply_post_filters: 为 False 时不做靠边过滤和 714756 过小有核过滤。
     apply_small_wbc_filter: 为 False 时仍做靠边过滤，但跳过 714756 宽和高都小于 6 微米的有核、脑脊液过滤。
     use_edge_1pct: 为 True 且不是 714756 模型时，靠边过滤改用原图 1% 且长宽比 >= 1.5。

@@ -77,6 +77,13 @@ if meg_switch is None:
 else:
     meg_switch = meg_switch.strip().lower() not in ("0", "false", "no", "off", "")
 
+# 平扫 MEG 分类后是否保留非巨核（标为 100008）；默认关闭（丢弃）
+_keep_non_meg_raw = os.environ.get("KEEP_NON_MEG", "false")
+if _keep_non_meg_raw is None:
+    keep_non_meg = False
+else:
+    keep_non_meg = _keep_non_meg_raw.strip().lower() not in ("0", "false", "no", "off", "")
+
 # 是否保存热力图，默认关闭
 save_heatmap = os.environ.get("SAVE_HEATMAP", "false").strip().lower() not in ("0", "false", "no", "off", "")
 
@@ -211,7 +218,7 @@ UPLOADS_MAX_PROJECT_JSON = max(1, int(os.environ.get("UPLOADS_MAX_PROJECT_JSON",
 # ========== 运维平台（Eureka + 统一配置）==========
 # 注册中心地址。默认关闭注册；需要接入时用环境变量 YUNWEI_PLAT 配置，例如 http://192.168.31.80:9000/
 # 算法名确定后不要改：Eureka 的 app 用这里的大写名，vipAddress 和配置路径用它的小写。
-yunwei_plat = os.environ.get("YUNWEI_PLAT", "http://192.168.31.80:9000/").strip()
+yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里

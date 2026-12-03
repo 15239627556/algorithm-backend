@@ -68,6 +68,12 @@ _SPECS: tuple[dict[str, Any], ...] = (
         "patch": (("backend.services.task_service", "meg_switch"),),
     },
     {
+        "attr": "keep_non_meg",
+        "env": "KEEP_NON_MEG",
+        "kind": "bool",
+        "patch": (("backend.tools.triton_client", "keep_non_meg"),),
+    },
+    {
         "attr": "max_memory",
         "env": "MAX_MEMORY",
         "kind": "int",

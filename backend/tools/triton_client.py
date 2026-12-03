@@ -38,7 +38,8 @@ from backend.tools.MESSAGE_DICT import (
     get_counting_cell_type,
 )
 from backend.tools.combo_validator import normalize_smear_type
-from config import next_triton_endpoint, get_triton_endpoint
+import config as _cfg
+from config import next_triton_endpoint, get_triton_endpoint, keep_non_meg
 from backend.tools.model_control import (
     ensure_model_loaded,
     resolve_models,
@@ -747,7 +748,14 @@ def _res_get(res: dict[str, Any], *keys: str) -> Any:
 
 def _pipeline_task_block(res: dict[str, Any], task: str) -> dict[str, Any]:
     block = res.get(task)
-    return block if isinstance(block, dict) else {}
+    if isinstance(block, dict):
+        return block
+    # 兼容大小写：meg / MEG
+    want = (task or "").strip().lower()
+    for key, value in res.items():
+        if isinstance(key, str) and key.strip().lower() == want and isinstance(value, dict):
+            return value
+    return {}
 
 
 def _pipeline_task_det(res: dict[str, Any], task: str) -> dict[str, Any]:
@@ -758,6 +766,16 @@ def _pipeline_task_det(res: dict[str, Any], task: str) -> dict[str, Any]:
 def _pipeline_task_cls(res: dict[str, Any], task: str) -> dict[str, Any]:
     cls = _pipeline_task_block(res, task).get("cls")
     return cls if isinstance(cls, dict) else {}
+
+
+def _meg_cls_has_tops(meg_cls: dict[str, Any] | None) -> bool:
+    if not meg_cls:
+        return False
+    tops = meg_cls.get("tops")
+    if tops is None:
+        return False
+    arr = np.asarray(tops)
+    return arr.size > 0 and arr.ndim >= 1
 
 
 def _wbc_cls_tops_ready(wbc_cls: dict[str, Any] | None, n: int) -> bool:
@@ -966,6 +984,7 @@ def _infer_147246_finalize(
     classify_wbc: bool = False,
     meg_cls: Optional[dict[str, Any]] = None,
     classify_meg: bool = False,
+    keep_non_meg_cells: bool = False,
 ) -> dict[str, Any]:
     regions = np.asarray(con_regions, dtype=np.float64)
     if regions.size:
@@ -1051,42 +1070,77 @@ def _infer_147246_finalize(
                 else np.ones(meg_num, dtype=np.float64)
             )
             boxes = meg_boxes[:meg_num]
-            # no_cls=false 时：meg.cls.tops[i][0] 0=巨核保留100001，1=非巨核丢弃；评分取 scores[i][0]
-            if classify_meg and _wbc_cls_tops_ready(meg_cls, meg_num):
-                tops = np.asarray(meg_cls.get("tops"), dtype=np.int32)[:meg_num]
-                if tops.ndim == 1:
-                    tops = tops.reshape(-1, 1)
+            # no_cls=false：tops[i][0] 0→100001 巨核；1→非巨核（keep_non_meg 开则 100008，否则丢弃）
+            # tops 条数可少于检测数：有 tops 的按分类处理，缺 tops 的仍按 100001 保留。
+            tops_arr = None
+            if classify_meg and meg_cls:
+                tops_raw = meg_cls.get("tops")
+                if tops_raw is not None:
+                    tops_arr = np.asarray(tops_raw, dtype=np.int32)
+                    if tops_arr.ndim == 0 or tops_arr.size == 0:
+                        tops_arr = None
+                    elif tops_arr.ndim == 1:
+                        tops_arr = tops_arr.reshape(-1, 1)
+            if classify_meg and tops_arr is not None and int(tops_arr.shape[0]) > 0:
+                n_cls = min(meg_num, int(tops_arr.shape[0]))
+                tops = tops_arr[:n_cls]
                 probs_raw = meg_cls.get("scores") if meg_cls else None
                 probs = (
-                    np.asarray(probs_raw, dtype=np.float64)[:meg_num]
+                    np.asarray(probs_raw, dtype=np.float64)[:n_cls]
                     if probs_raw is not None
                     else None
                 )
                 if probs is not None:
                     if probs.ndim == 1:
                         probs = probs.reshape(-1, 1)
-                    probs = probs.reshape(meg_num, -1)
-                keep_idx: list[int] = []
-                keep_scores: list[float] = []
+                    probs = probs.reshape(n_cls, -1)
+                meg_idx: list[int] = []
+                meg_keep_scores: list[float] = []
+                non_idx: list[int] = []
+                non_keep_scores: list[float] = []
                 for i in range(meg_num):
-                    if int(tops[i, 0]) == 1:
+                    if i >= n_cls:
+                        meg_idx.append(i)
+                        meg_keep_scores.append(float(s[i]))
                         continue
-                    keep_idx.append(i)
-                    if probs is not None and probs.shape[1] > 0:
-                        keep_scores.append(float(probs[i, 0]))
+                    score_i = (
+                        float(probs[i, 0])
+                        if probs is not None and probs.shape[1] > 0
+                        else float(s[i])
+                    )
+                    top0 = int(tops[i, 0])
+                    if top0 == 0:
+                        meg_idx.append(i)
+                        meg_keep_scores.append(score_i)
+                    elif top0 == 1:
+                        if keep_non_meg_cells:
+                            non_idx.append(i)
+                            non_keep_scores.append(score_i)
                     else:
-                        keep_scores.append(float(s[i]))
-                if keep_idx:
+                        meg_idx.append(i)
+                        meg_keep_scores.append(score_i)
+                if meg_idx:
                     meg_cells = _boxes_xyxy_to_cells(
-                        boxes[keep_idx],
-                        np.asarray(keep_scores, dtype=np.float64),
-                        np.zeros(len(keep_idx), dtype=np.int32),
+                        boxes[meg_idx],
+                        np.asarray(meg_keep_scores, dtype=np.float64),
+                        np.zeros(len(meg_idx), dtype=np.int32),
                         100001,
                         ["unclassified"],
                         CELL_TYPES_X40,
                     )
                     cells.extend(meg_cells)
                     cell_list.extend(_cells_to_cell_list_single(meg_cells, smear_type))
+                if non_idx:
+                    non_cells = _boxes_xyxy_to_cells(
+                        boxes[non_idx],
+                        np.asarray(non_keep_scores, dtype=np.float64),
+                        np.zeros(len(non_idx), dtype=np.int32),
+                        100008,
+                        ["非巨核细胞"],
+                        CELL_TYPES_X40,
+                    )
+                    cells.extend(non_cells)
+                    cell_list.extend(_cells_to_cell_list_single(non_cells, smear_type))
             else:
                 meg_cells = _boxes_xyxy_to_cells(
                     boxes,
@@ -2164,6 +2218,7 @@ def infer(
         wbc_boxes, wbc_scores, wbc_num, meg_boxes, meg_scores, meg_num, cr, cs, cg, wpc, rpc = (
             _parse_pipeline_json_147246(res_json)
         )
+        meg_cls = _pipeline_task_cls(res_json, "meg")
         result = _infer_147246_finalize(
             algorithm_types,
             wbc_boxes,
@@ -2180,9 +2235,11 @@ def infer(
             smear_type,
             wbc_cls=_pipeline_task_cls(res_json, "wbc"),
             classify_wbc=resolved.has_classifier_for("WBC"),
-            meg_cls=_pipeline_task_cls(res_json, "meg"),
-            # 平扫 meg_switch 打开时 no_cls=False，按 meg.cls 筛非巨核
-            classify_meg=(no_cls is False),
+            meg_cls=meg_cls,
+            # 只要推理返回了 meg.cls.tops 就按巨核/非巨核分流（不单依赖 no_cls 标志）
+            classify_meg=(no_cls is False) or _meg_cls_has_tops(meg_cls),
+            # 优先读 config 当前值，避免 from-import 快照或运维热更新不同步
+            keep_non_meg_cells=bool(getattr(_cfg, "keep_non_meg", keep_non_meg)),
         )
     elif family == "meg":
         result = _infer_357378_from_pipeline_json(res_json, smear_type)

@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional
 
 import numpy as np
 import orjson
+import config as _cfg
 from config import (
     UPLOADS_MAX_JSON,
     UPLOADS_MAX_NPZ,
@@ -934,6 +935,8 @@ class TaskService:
         # 与单张 analyze_cell_image 共用 run_cell_image_infer：
         # DPI 缩放后若小于模型 min → 黑边补齐；大于 max → 按 max 切块（重叠 30px，末块保 min）。
         # meg_switch：平扫 MEG 分类开关 → 推理端字符串 no_cls（true=不做分类，false=做分类）
+        # 运行时读 config，避免 from-import 快照或运维热更新不同步
+        _meg_on = bool(getattr(_cfg, "meg_switch", meg_switch))
         result = run_cell_image_infer(
             image_bytes,
             dpi,
@@ -948,7 +951,7 @@ class TaskService:
             allow_dpi_scale=True,
             dpi_scale_min_ratio=0.5,
             include_single_only=False,
-            no_cls=not meg_switch,
+            no_cls=not _meg_on,
         )
         if not result.get("ok"):
             err = result.get("error") or "infer failed"
@@ -2198,6 +2201,8 @@ class TaskService:
             smear_type = smear_type or "BM"
         image_bytes = image_file.read()
         filename = getattr(image_file, "filename", None) or "image.jpg"
+        # 与平扫一致：meg_switch → no_cls；147246 MEG 分类/保留非巨核走同一套配置
+        _meg_on = bool(getattr(_cfg, "meg_switch", meg_switch))
         result = run_cell_image_infer(
             image_bytes,
             int(dpi),
@@ -2208,6 +2213,7 @@ class TaskService:
             test=_parse_test_flag(test),
             # 单张才尝试低倍 WBC 分类；模型不存在时仍返回定位。
             include_single_only=True,
+            no_cls=not _meg_on,
         )
         if not result.get("ok"):
             err = result.get("error") or "infer failed"
