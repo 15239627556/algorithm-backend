@@ -85,6 +85,26 @@ _SPECS: tuple[dict[str, Any], ...] = (
         "kind": "bool",
         "patch": (("backend.services.task_service", "default_save_heatmap"),),
     },
+    {"attr": "white_balance_switch", "env": "WHITE_BALANCE_SWITCH", "kind": "bool", "patch": ()},
+    {"attr": "white_balance_max", "env": "WHITE_BALANCE_MAX", "kind": "int", "patch": ()},
+    {
+        "attr": "white_balance_mean_r",
+        "env": "WHITE_BALANCE_MEAN_R",
+        "kind": "optional_float",
+        "patch": (),
+    },
+    {
+        "attr": "white_balance_mean_g",
+        "env": "WHITE_BALANCE_MEAN_G",
+        "kind": "optional_float",
+        "patch": (),
+    },
+    {
+        "attr": "white_balance_mean_b",
+        "env": "WHITE_BALANCE_MEAN_B",
+        "kind": "optional_float",
+        "patch": (),
+    },
     {"attr": "TRITON_ROUND_ROBIN", "env": "TRITON_ROUND_ROBIN", "kind": "bool", "patch": ()},
     {"attr": "TRITON_GPU_ID", "env": "TRITON_GPU_ID", "kind": "int", "patch": ()},
 )
@@ -572,11 +592,27 @@ def _as_str(value: Any) -> str:
     return str(value)
 
 
+def _as_optional_float(value: Any) -> float | None:
+    """空值表示不配置。白平衡 RGB 均值不配时由算法自动计算。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("float")
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if text == "" or text.lower() in ("none", "null"):
+        return None
+    return float(text)
+
+
 def _convert(kind: str, value: Any) -> Any:
     if kind == "bool":
         return _as_bool(value)
     if kind == "int":
         return _as_int(value)
+    if kind == "optional_float":
+        return _as_optional_float(value)
     return _as_str(value)
 
 

@@ -31,6 +31,7 @@ from PIL import Image
 from project.smear_project import SmearProject
 from project.roi_store import RoiDataset
 from project.cells import Cell
+from backend.tools.white_balance import apply_white_balance_jpeg
 from backend.tools.x100_image_infer import run_cell_image_infer, run_miniapp_cell_image_infer
 from backend.tools.model_control import warmup_model, ensure_model_loaded
 from backend.tools.triton_client import resolve_triton_route, infer_cellularity
@@ -2201,6 +2202,17 @@ class TaskService:
             smear_type = smear_type or "BM"
         image_bytes = image_file.read()
         filename = getattr(image_file, "filename", None) or "image.jpg"
+        # 白平衡只走本接口（单张识别，含任务模式的单图）。平扫不经过这里。
+        # 开关打开时先处理，后面的原图直送和缩放切块都会用这张结果图。
+        try:
+            image_bytes = apply_white_balance_jpeg(image_bytes)
+        except ValueError as e:
+            err = str(e)
+            return {
+                "ret_code": RetCode.CLIENT_ERROR.value,
+                "ret_desc": err,
+                "reason": err,
+            }
         # 与平扫一致：meg_switch → no_cls；147246 MEG 分类/保留非巨核走同一套配置
         _meg_on = bool(getattr(_cfg, "meg_switch", meg_switch))
         result = run_cell_image_infer(

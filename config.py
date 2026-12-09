@@ -87,6 +87,29 @@ else:
 # 是否保存热力图，默认关闭
 save_heatmap = os.environ.get("SAVE_HEATMAP", "false").strip().lower() not in ("0", "false", "no", "off", "")
 
+# 白平衡，默认关闭。开启后，单张识别会先白平衡，再把结果图发给推理服务。平扫不走这里。
+# WHITE_BALANCE_SWITCH: 1/true/on/yes 开启，0/false/no/off 关闭。
+white_balance_switch = os.environ.get("WHITE_BALANCE_SWITCH", "false").strip().lower() not in (
+    "0", "false", "no", "off", "",
+)
+
+def _optional_float_env(name: str) -> float | None:
+    """环境变量为空则返回 None，表示该项不配置。"""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return None
+    return float(str(raw).strip())
+
+
+# R、G、B 均值。不设置时由白平衡按高亮区域自动计算。三者都为正数才按配置缩放。
+# 配置按 R、G、B；OpenCV 图像是 BGR，使用时会按通道对应。
+white_balance_mean_r = _optional_float_env("WHITE_BALANCE_MEAN_R")
+white_balance_mean_g = _optional_float_env("WHITE_BALANCE_MEAN_G")
+white_balance_mean_b = _optional_float_env("WHITE_BALANCE_MEAN_B")
+
+# 白平衡亮度最大值，对应 C++ 的 s_topWhiteBalance。默认 245。
+white_balance_max = int(os.environ.get("WHITE_BALANCE_MAX", "245"))
+
 # 各端点共用端口：8000(HTTP)、8001(gRPC)、8002(Metrics)、9000(multi_pipeline)
 TRITON_HTTP_PORT = int(os.environ.get("TRITON_HTTP_PORT", "8000"))
 TRITON_GRPC_PORT = int(os.environ.get("TRITON_GRPC_PORT", "8001"))
@@ -222,7 +245,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.8"
+sufa_version = "v1.1.9"
 # 是否显示文档
 is_doc = True
 
