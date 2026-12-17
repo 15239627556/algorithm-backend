@@ -7,10 +7,55 @@ TRITON_IPS：端点主机列表，顺序即 gpu_id；定点模式用 TRITON_GPU_
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
 import urllib.request
+
+
+def _manifest_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "manifest.json")
+
+
+def _load_manifest_settings() -> dict[str, object]:
+    """读 manifest.json 最外层的 runtime 键值对。文件缺失或格式不对时返回空 dict。"""
+    path = _manifest_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    section = payload.get("runtime")
+    if isinstance(section, dict):
+        return section
+    return {}
+
+
+_MANIFEST_SETTINGS = _load_manifest_settings()
+
+
+def _setting_raw(name: str, default: str) -> str:
+    """
+    配置取值顺序：环境变量 > manifest.json runtime > 代码默认值。
+    环境变量已设置（含空串）时以环境变量为准，方便运维覆盖与热更新挡住配置中心。
+    """
+    if name in os.environ:
+        return str(os.environ.get(name, default))
+    if name in _MANIFEST_SETTINGS and _MANIFEST_SETTINGS[name] is not None:
+        text = str(_MANIFEST_SETTINGS[name]).strip()
+        if text != "":
+            return text
+    return default
+
+
+def _as_switch(raw: str) -> bool:
+    """字符串开关：1/true/on/yes 为开，0/false/no/off/空为关。"""
+    return str(raw).strip().lower() not in ("0", "false", "no", "off", "")
 
 
 def _endpoint(
@@ -52,53 +97,36 @@ TRITON_IPS = [
 # 骨髓增生原图路径前缀
 cellularity_file_path_prefix = os.environ.get("CELLULARITY_FILE_PATH_PREFIX", "/mnt/d/data/result")
 
-# flir相机   "camera": "flir"
-# 其它相机 "camera": "default"
-camera = os.environ.get("CAMERA", "flir")
+# 下列开关优先读 manifest.json 最外层 runtime，没有再用代码默认值；环境变量已设置时仍覆盖。
+# 开关在 runtime / 环境变量里用字符串 "0" / "1"；新增参数直接写进 runtime。
 
-# 红细胞开关（环境变量 RBC_SWITCH: 1/true/on/yes 开启，0/false/no/off 关闭，默认 True）
-_rbc_switch_raw = os.environ.get("RBC_SWITCH")
-if _rbc_switch_raw is None:
-    rbc_switch = True
-else:
-    rbc_switch = _rbc_switch_raw.strip().lower() not in ("0", "false", "no", "off", "")
+# flir 相机 "flir"；其它相机 "default"
+camera = _setting_raw("CAMERA", "default")
 
-# 血小板开关（环境变量 PLT_SWITCH: 同上，默认 True）
-_plt_switch_raw = os.environ.get("PLT_SWITCH")
-if _plt_switch_raw is None:
-    plt_switch = True
-else:
-    plt_switch = _plt_switch_raw.strip().lower() not in ("0", "false", "no", "off", "")
+# 红细胞开关，默认 "1"
+rbc_switch = _as_switch(_setting_raw("RBC_SWITCH", "1"))
 
-# 平扫任务MEG分类开关，默认打开
-meg_switch = os.environ.get("MEG_SWITCH", "true")
-if meg_switch is None:
-    meg_switch = True
-else:
-    meg_switch = meg_switch.strip().lower() not in ("0", "false", "no", "off", "")
+# 血小板开关，默认 "1"
+plt_switch = _as_switch(_setting_raw("PLT_SWITCH", "1"))
 
-# 平扫 MEG 分类后是否保留非巨核（标为 100008）；默认关闭（丢弃）
-_keep_non_meg_raw = os.environ.get("KEEP_NON_MEG", "false")
-if _keep_non_meg_raw is None:
-    keep_non_meg = False
-else:
-    keep_non_meg = _keep_non_meg_raw.strip().lower() not in ("0", "false", "no", "off", "")
+# 平扫任务 MEG 分类开关，默认 "1"
+meg_switch = _as_switch(_setting_raw("MEG_SWITCH", "1"))
+
+# 平扫 MEG 分类后是否保留非巨核（标为 100008）；默认 "0"（丢弃）
+keep_non_meg = _as_switch(_setting_raw("KEEP_NON_MEG", "0"))
 
 # 147246（四十倍平扫）与 714756（百倍）能否同时驻留显存。
-# True 可以共存；False 加载一侧时先卸载另一侧。3080 10G 显存紧张时保持关闭。
-# MODEL_GROUP_147246_714756_COEXIST: 1/true/on/yes 可共存，0/false/no/off 互斥。默认 False。
-model_group_147246_714756_coexist = os.environ.get(
-    "MODEL_GROUP_147246_714756_COEXIST", "false"
-).strip().lower() not in ("0", "false", "no", "off", "")
-
-# 是否保存热力图，默认关闭
-save_heatmap = os.environ.get("SAVE_HEATMAP", "false").strip().lower() not in ("0", "false", "no", "off", "")
-
-# 白平衡，默认关闭。开启后，单张识别会先白平衡，再把结果图发给推理服务。平扫不走这里。
-# WHITE_BALANCE_SWITCH: 1/true/on/yes 开启，0/false/no/off 关闭。
-white_balance_switch = os.environ.get("WHITE_BALANCE_SWITCH", "false").strip().lower() not in (
-    "0", "false", "no", "off", "",
+# "1" 可以共存；"0" 加载一侧时先卸载另一侧。3080 10G 显存紧张时保持关闭。
+model_group_147246_714756_coexist = _as_switch(
+    _setting_raw("MODEL_GROUP_147246_714756_COEXIST", "0")
 )
+
+# 是否保存选区热力图，默认 "0"
+save_heatmap = _as_switch(_setting_raw("SAVE_HEATMAP", "0"))
+
+# 白平衡，默认 "1"。开启后，单张识别会先白平衡，再把结果图发给推理服务。平扫不走这里。
+white_balance_switch = _as_switch(_setting_raw("WHITE_BALANCE_SWITCH", "1"))
+
 
 def _optional_float_env(name: str) -> float | None:
     """环境变量为空则返回 None，表示该项不配置。"""
@@ -115,7 +143,7 @@ white_balance_mean_g = _optional_float_env("WHITE_BALANCE_MEAN_G")
 white_balance_mean_b = _optional_float_env("WHITE_BALANCE_MEAN_B")
 
 # 白平衡亮度最大值，对应 C++ 的 s_topWhiteBalance。默认 245。
-white_balance_max = int(os.environ.get("WHITE_BALANCE_MAX", "245"))
+white_balance_max = int(_setting_raw("WHITE_BALANCE_MAX", "245"))
 
 # 各端点共用端口：8000(HTTP)、8001(gRPC)、8002(Metrics)、9000(multi_pipeline)
 TRITON_HTTP_PORT = int(os.environ.get("TRITON_HTTP_PORT", "8000"))
@@ -188,9 +216,8 @@ TRITON_URL = f"{TRITON_IP}:{TRITON_GRPC_PORT}"
 TRITON_HTTP_URL = f"http://{TRITON_IP}:{TRITON_HTTP_PORT}"
 PIPELINE_SERVER_BASE_URL = f"http://{TRITON_IP}:{MULTI_PIPELINE_PORT}"
 
-# 轮询开关：默认关闭（定点 TRITON_GPU_ID）。设为 1/true 时多端点交替发请求。
-_TRITON_RR_RAW = os.environ.get("TRITON_ROUND_ROBIN", "0").strip().lower()
-TRITON_ROUND_ROBIN = _TRITON_RR_RAW not in ("0", "false", "no", "off")
+# 轮询开关：默认 "0" 关闭（定点 TRITON_GPU_ID）。设为 "1" 时多端点交替发请求。
+TRITON_ROUND_ROBIN = _as_switch(_setting_raw("TRITON_ROUND_ROBIN", "0"))
 
 # 关闭轮询时的定点 GPU：对应 TRITON_IPS 下标，0=列表第一项
 TRITON_GPU_ID = int(os.environ.get("TRITON_GPU_ID", "0"))
@@ -252,7 +279,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.10"
+sufa_version = "v1.1.11"
 # 是否显示文档
 is_doc = True
 
