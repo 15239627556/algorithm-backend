@@ -293,13 +293,15 @@ async def lifespan(_app: FastAPI):
         GPU_UUID,
         max_memory,
         max_memory_source,
+        model_group_147246_714756_coexist,
     )
 
     app_logger.info(
-        "显存配置 MAX_MEMORY=%sGB 来自%s；GPU_UUID=%s",
+        "显存配置 MAX_MEMORY=%sGB 来自%s；GPU_UUID=%s；147246 与 714756 共存=%s",
         max_memory,
         max_memory_source,
         GPU_UUID or "-",
+        model_group_147246_714756_coexist,
     )
     # 同步路由跑在 anyio 线程池；调大以提升阻塞推理/IO 的并发能力
     try:

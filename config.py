@@ -84,6 +84,13 @@ if _keep_non_meg_raw is None:
 else:
     keep_non_meg = _keep_non_meg_raw.strip().lower() not in ("0", "false", "no", "off", "")
 
+# 147246（四十倍平扫）与 714756（百倍）能否同时驻留显存。
+# True 可以共存；False 加载一侧时先卸载另一侧。3080 10G 显存紧张时保持关闭。
+# MODEL_GROUP_147246_714756_COEXIST: 1/true/on/yes 可共存，0/false/no/off 互斥。默认 False。
+model_group_147246_714756_coexist = os.environ.get(
+    "MODEL_GROUP_147246_714756_COEXIST", "false"
+).strip().lower() not in ("0", "false", "no", "off", "")
+
 # 是否保存热力图，默认关闭
 save_heatmap = os.environ.get("SAVE_HEATMAP", "false").strip().lower() not in ("0", "false", "no", "off", "")
 
@@ -245,7 +252,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.9"
+sufa_version = "v1.1.10"
 # 是否显示文档
 is_doc = True
 

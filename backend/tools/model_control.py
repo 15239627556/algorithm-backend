@@ -16,6 +16,7 @@ from config import (
     camera,
     get_triton_endpoint,
     max_memory,
+    model_group_147246_714756_coexist,
     next_triton_endpoint,
 )
 from backend.tools.MESSAGE_DICT import (
@@ -588,6 +589,78 @@ def _load_specs_by_triton_name(specs: List[ModelSpec]) -> dict[str, ModelSpec]:
     return out
 
 
+# 四十倍平扫与百倍不能同时驻留时，只在这两组之间互斥。357378、脑脊液不受影响。
+_MUTEX_MODEL_DPIS = (147246, 714756)
+
+
+def _loaded_model_dpi(name: str, by_name: dict[str, ModelSpec]) -> int | None:
+    """已加载模型的 actual_dpi。目录里没有时，从模型名里的 147246 / 714756 认。"""
+    dpi = _actual_dpi_of(name, by_name)
+    if dpi:
+        return int(dpi)
+    alias = _TRITON_MODEL_ALIASES.get(name)
+    if alias:
+        aliased = _actual_dpi_of(alias, by_name)
+        if aliased:
+            return int(aliased)
+    for token in ("147246", "714756"):
+        if token in name:
+            return int(token)
+    return None
+
+
+def _mutex_peer_dpi(needed_dpis: set[int]) -> int | None:
+    """
+    不可共存时，本次只要其中一组，就返回要卸掉的另一组 DPI。
+    开关打开、两组都要、或两组都不要时返回 None。
+    """
+    if model_group_147246_714756_coexist:
+        return None
+    hit = [dpi for dpi in _MUTEX_MODEL_DPIS if dpi in needed_dpis]
+    if len(hit) != 1:
+        return None
+    return _MUTEX_MODEL_DPIS[1] if hit[0] == _MUTEX_MODEL_DPIS[0] else _MUTEX_MODEL_DPIS[0]
+
+
+def _unload_mutex_peer(
+    gpu_id: int,
+    needed_names: set[str],
+    needed_dpis: set[int],
+    loaded: set[str],
+    by_name: dict[str, ModelSpec],
+) -> list[str]:
+    """加载一侧前先卸掉另一侧。显存够不够都卸，避免 10G 卡上两组同时驻留。"""
+    peer = _mutex_peer_dpi(needed_dpis)
+    if peer is None:
+        return []
+    victims = [
+        name
+        for name in loaded
+        if name not in needed_names and _loaded_model_dpi(name, by_name) == peer
+    ]
+    unloaded: list[str] = []
+    for name in victims:
+        ok, msg = unload_model(name, gpu_id=gpu_id)
+        if ok:
+            unloaded.append(name)
+        else:
+            logger.warning(
+                "gpu=%s 卸载互斥模型 %s (dpi=%s) 失败: %s",
+                gpu_id,
+                name,
+                peer,
+                msg,
+            )
+    if unloaded:
+        logger.info(
+            "gpu=%s 147246 与 714756 不可共存，已卸载 dpi=%s: %s",
+            gpu_id,
+            peer,
+            ",".join(unloaded),
+        )
+    return unloaded
+
+
 def _allowance_after_unload(
     gpu_id: int,
     names: set[str],
@@ -610,12 +683,23 @@ def _evict_other_dpi_models(
     needed: List[ModelSpec],
     gpu_id: int,
 ) -> tuple[float, float, str]:
-    """放不下时先卸载用不到的模型，再按卸载后的剩余显存判断。返回 (需要, 上限, 来源)。"""
+    """
+    放不下时先卸载用不到的模型，再按卸载后的剩余显存判断。返回 (需要, 上限, 来源)。
+    147246 与 714756 不可共存时，加载一侧会先卸另一侧，不看当前剩余够不够。
+    """
     by_name = _load_specs_by_triton_name(needed)
     needed_names = {spec.name for spec in needed}
     needed_dpis = {spec.actual_dpi for spec in needed}
     loaded = set(get_loaded_models(gpu_id=gpu_id))
     need, limit, source = _vram_allowance(gpu_id, needed_names, loaded, by_name)
+    mutex_unloaded = _unload_mutex_peer(
+        gpu_id, needed_names, needed_dpis, loaded, by_name,
+    )
+    if mutex_unloaded:
+        loaded = set(get_loaded_models(gpu_id=gpu_id))
+        need, limit, source = _allowance_after_unload(
+            gpu_id, needed_names, loaded, by_name, limit, mutex_unloaded,
+        )
     remaining = "实际剩余" if source == "actual" else "剩余"
     # 待加载为 0 说明模型已在卡上，不打日志，避免每个请求一行。
     if need <= limit + 1e-6:
@@ -830,6 +914,7 @@ def load_models(
     """
     按需加载模型：参数为玻片类型、DPI、目标检测类型。
     GPU_UUID 有值时查该卡实际剩余显存；为空时用 max_memory。不够则卸载其它 DPI 层级模型。
+    147246 与 714756 不可共存时，加载一侧会先卸另一侧。
     """
     resolved = resolve_models(dpi, smear_type, target_cell_types)
     return load_resolved_models(resolved, gpu_id=gpu_id, all_gpus=all_gpus)
@@ -869,6 +954,7 @@ def ensure_model_loaded(
 ) -> Tuple[bool, str]:
     """
     单模型按需加载：与 load_models 相同，先按该卡实际剩余显存驱逐其它 DPI 层级，再 load。
+    147246 与 714756 不可共存时，加载一侧会先卸另一侧。
     滤镜 / 增生分析 / 全局图等单模型场景统一走此路径。
     max_models / max_groups 保留签名兼容，已不再使用。
     """

@@ -80,6 +80,12 @@ _SPECS: tuple[dict[str, Any], ...] = (
         "patch": (("backend.tools.model_control", "max_memory"),),
     },
     {
+        "attr": "model_group_147246_714756_coexist",
+        "env": "MODEL_GROUP_147246_714756_COEXIST",
+        "kind": "bool",
+        "patch": (("backend.tools.model_control", "model_group_147246_714756_coexist"),),
+    },
+    {
         "attr": "save_heatmap",
         "env": "SAVE_HEATMAP",
         "kind": "bool",
