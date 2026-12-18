@@ -376,6 +376,82 @@ def map_cells_from_scaled(
     return mapped
 
 
+def map_scores_from_pad(
+    scores: list[Any],
+    pad_x: int,
+    pad_y: int,
+) -> list[Any]:
+    """scores 为 [lx, ly, w, h, ...]；只平移左上角，宽高不动。"""
+    if not pad_x and not pad_y:
+        return scores
+    out: list[Any] = []
+    for row in scores:
+        if isinstance(row, (list, tuple)) and len(row) >= 4:
+            mapped = list(row)
+            mapped[0] = float(mapped[0]) - pad_x
+            mapped[1] = float(mapped[1]) - pad_y
+            out.append(mapped)
+        else:
+            out.append(row)
+    return out
+
+
+def map_scores_from_scaled(
+    scores: list[Any],
+    scale_ratio: float,
+) -> list[Any]:
+    """把缩放图上的 scores 映回原图像素；lx/ly/w/h 都要除以 scale_ratio。"""
+    if abs(scale_ratio - 1.0) < 1e-9:
+        return scores
+    inv = 1.0 / float(scale_ratio)
+    out: list[Any] = []
+    for row in scores:
+        if isinstance(row, (list, tuple)) and len(row) >= 4:
+            mapped = list(row)
+            mapped[0] = float(mapped[0]) * inv
+            mapped[1] = float(mapped[1]) * inv
+            mapped[2] = float(mapped[2]) * inv
+            mapped[3] = float(mapped[3]) * inv
+            out.append(mapped)
+        else:
+            out.append(row)
+    return out
+
+
+def clip_scores_to_image(
+    scores: list[Any],
+    orig_w: int,
+    orig_h: int,
+) -> list[Any]:
+    """裁到原图范围，面积为 0 的丢弃，避免热力图 ScoreRegion 越界。"""
+    if orig_w <= 0 or orig_h <= 0:
+        return scores
+    out: list[Any] = []
+    for row in scores:
+        if not isinstance(row, (list, tuple)) or len(row) < 4:
+            out.append(row)
+            continue
+        lx = float(row[0])
+        ly = float(row[1])
+        w = float(row[2])
+        h = float(row[3])
+        x1 = min(float(orig_w), lx + w)
+        y1 = min(float(orig_h), ly + h)
+        lx = max(0.0, lx)
+        ly = max(0.0, ly)
+        w = x1 - lx
+        h = y1 - ly
+        if w <= 0.0 or h <= 0.0:
+            continue
+        mapped = list(row)
+        mapped[0] = lx
+        mapped[1] = ly
+        mapped[2] = w
+        mapped[3] = h
+        out.append(mapped)
+    return out
+
+
 def _cells_to_cell_list(cells: list[Cell]) -> list[dict[str, Any]]:
     return [{
         "cell_xmin": c.cell_xmin, "cell_ymin": c.cell_ymin,
@@ -604,12 +680,11 @@ def infer_x100_on_bgr(
             wbc_pixel_count += int(part.get("wbc_pixel_count") or 0)
             red_pixel_count += int(part.get("red_pixel_count") or 0)
             for row in part.get("scores") or []:
+                # scores 约定 [lx, ly, w, h, score, grade]；只平移左上角，宽高不动。
                 if isinstance(row, (list, tuple)) and len(row) >= 4:
                     mapped = list(row)
                     mapped[0] = float(mapped[0]) - pad_x + x0
                     mapped[1] = float(mapped[1]) - pad_y + y0
-                    mapped[2] = float(mapped[2]) - pad_x + x0
-                    mapped[3] = float(mapped[3]) - pad_y + y0
                     scores_out.append(mapped)
                 else:
                     scores_out.append(row)
@@ -975,12 +1050,16 @@ def run_cell_image_infer(
 
     cells = list(result.get("cells") or [])
     cell_list = [x for x in (result.get("cell_list") or []) if isinstance(x, dict)]
+    scores = list(result.get("scores") or [])
     if pad_x or pad_y:
         cells = map_cells_from_pad(cells, pad_x, pad_y)
         cell_list = map_cell_list_from_pad(cell_list, pad_x, pad_y)
+        scores = map_scores_from_pad(scores, pad_x, pad_y)
     if scale_ratio != 1.0:
         cells = map_cells_from_scaled(cells, scale_ratio)
         cell_list = map_cell_list_from_scaled(cell_list, scale_ratio)
+        scores = map_scores_from_scaled(scores, scale_ratio)
+    scores = clip_scores_to_image(scores, orig_w, orig_h)
     cells, cell_list = _sync_cells_and_cell_list(cells, cell_list)
     if apply_post_filters:
         if (
@@ -1020,7 +1099,7 @@ def run_cell_image_infer(
         "ok": True,
         "cells": cells,
         "cell_list": cell_list,
-        "scores": result.get("scores") or [],
+        "scores": scores,
         "wbc_pixel_count": int(result.get("wbc_pixel_count") or 0),
         "red_pixel_count": int(result.get("red_pixel_count") or 0),
         "orig_w": orig_w,

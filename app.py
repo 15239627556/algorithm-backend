@@ -294,7 +294,25 @@ async def lifespan(_app: FastAPI):
         max_memory,
         max_memory_source,
         model_group_147246_714756_coexist,
+        manifest_runtime_settings,
+        runtime_settings_snapshot,
     )
+
+    raw_runtime = manifest_runtime_settings()
+    if raw_runtime:
+        app_logger.info(
+            "manifest.json runtime 原始配置: %s",
+            json.dumps(raw_runtime, ensure_ascii=False, sort_keys=True),
+        )
+    else:
+        app_logger.info("manifest.json runtime 为空或未配置")
+
+    resolved = runtime_settings_snapshot()
+    if resolved:
+        app_logger.info(
+            "启动生效运行时参数(env>manifest>default): %s",
+            json.dumps(resolved, ensure_ascii=False, sort_keys=True),
+        )
 
     app_logger.info(
         "显存配置 MAX_MEMORY=%sGB 来自%s；GPU_UUID=%s；147246 与 714756 共存=%s",

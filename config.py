@@ -37,6 +37,24 @@ def _load_manifest_settings() -> dict[str, object]:
 
 
 _MANIFEST_SETTINGS = _load_manifest_settings()
+# name -> (effective_raw, source)；source 为 env / manifest / default
+_SETTING_SOURCES: dict[str, tuple[str, str]] = {}
+
+
+def manifest_runtime_settings() -> dict[str, object]:
+    """manifest.json 最外层 runtime 的原始键值（只读副本）。"""
+    return dict(_MANIFEST_SETTINGS)
+
+
+def runtime_settings_snapshot() -> dict[str, dict[str, str]]:
+    """
+    经 _setting_raw 解析过的运行时参数快照。
+    每项：{"value": 生效值, "source": "env"|"manifest"|"default"}。
+    """
+    return {
+        name: {"value": value, "source": source}
+        for name, (value, source) in sorted(_SETTING_SOURCES.items())
+    }
 
 
 def _setting_raw(name: str, default: str) -> str:
@@ -45,11 +63,15 @@ def _setting_raw(name: str, default: str) -> str:
     环境变量已设置（含空串）时以环境变量为准，方便运维覆盖与热更新挡住配置中心。
     """
     if name in os.environ:
-        return str(os.environ.get(name, default))
+        value = str(os.environ.get(name, default))
+        _SETTING_SOURCES[name] = (value, "env")
+        return value
     if name in _MANIFEST_SETTINGS and _MANIFEST_SETTINGS[name] is not None:
         text = str(_MANIFEST_SETTINGS[name]).strip()
         if text != "":
+            _SETTING_SOURCES[name] = (text, "manifest")
             return text
+    _SETTING_SOURCES[name] = (default, "default")
     return default
 
 
@@ -279,7 +301,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里
-sufa_version = "v1.1.11"
+sufa_version = "v1.1.12"
 # 是否显示文档
 is_doc = True
 
