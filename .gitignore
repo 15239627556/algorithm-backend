@@ -77,4 +77,5 @@ morphogo_analysis/
 algorithms/SelectArea/output/*_dedup_meg.json
 algorithms/SelectArea/output/*_old_dedup_meg.json
 manifest.json
+日志对比
 

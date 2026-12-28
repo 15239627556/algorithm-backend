@@ -591,6 +591,7 @@ def infer_x100_on_bgr(
     resolved: Any = None,
     route_dpi: int | None = None,
     no_cls: bool | None = None,
+    lowres_wbc_cls_max_boxes: int | None = None,
 ) -> dict[str, Any]:
     """对单张 BGR 图推理：必要时按模型最大尺寸分块，返回 cell_list / cells。
 
@@ -609,6 +610,8 @@ def infer_x100_on_bgr(
             extra["route_dpi"] = route_dpi
         if no_cls is not None:
             extra["no_cls"] = no_cls
+        if lowres_wbc_cls_max_boxes is not None:
+            extra["lowres_wbc_cls_max_boxes"] = lowres_wbc_cls_max_boxes
         extra["filter_rbc_edge"] = filter_rbc_edge
         return infer(
             tile_bytes,
@@ -848,6 +851,7 @@ def run_cell_image_infer(
     force_model_dpi: int | None = None,
     include_single_only: bool = False,
     no_cls: bool | None = None,
+    lowres_wbc_cls_max_boxes: int | None = None,
     apply_post_filters: bool = True,
     apply_small_wbc_filter: bool = True,
     use_edge_1pct: bool = False,
@@ -999,6 +1003,8 @@ def run_cell_image_infer(
     }
     if no_cls is not None:
         force_kwargs["no_cls"] = no_cls
+    if lowres_wbc_cls_max_boxes is not None and int(model_dpi) == 147246:
+        force_kwargs["lowres_wbc_cls_max_boxes"] = int(lowres_wbc_cls_max_boxes)
     use_714756_filter = any(spec.actual_dpi == 714756 for spec in resolved.detection)
 
     if gpu_id is None:
@@ -1292,6 +1298,7 @@ def run_miniapp_cell_image_infer(
     filename: str = "image.jpg",
     *,
     gpu_id: int | None = None,
+    max_cells: int = _MINIAPP_MAX_CELLS,
 ) -> dict[str, Any]:
     """
     小程序单张识别：不接收 DPI，也不受单张接口的 dpi_range 缩放限制。
@@ -1310,11 +1317,17 @@ def run_miniapp_cell_image_infer(
     不做 714756 小于 6 微米的有核过滤。
     过滤前细胞数小于等于 2 时跳过该过滤，避免过滤后变成 0 个细胞。
     单张和平扫的低倍仍用距边 1 像素或 5 像素细长框规则。
-    反推 DPI 用过滤后的全部细胞；响应最多返回 100 个，留离原图中心最近的。
+    反推 DPI 用过滤后的全部细胞；响应最多返回 max_cells 个，默认 100，留离原图中心最近的。
     """
     last_error: dict[str, Any] | None = None
     smear_type = smear_type or "BM"
     target_cell_types = target_cell_types or "WBC"
+    try:
+        max_cells = int(max_cells)
+    except (TypeError, ValueError):
+        max_cells = _MINIAPP_MAX_CELLS
+    if max_cells <= 0:
+        max_cells = _MINIAPP_MAX_CELLS
     if gpu_id is None:
         gpu_id, _ = resolve_triton_route()
 
@@ -1331,6 +1344,9 @@ def run_miniapp_cell_image_infer(
             force_model_dpi=model_dpi,
             no_cls=True,
             apply_post_filters=False,
+            lowres_wbc_cls_max_boxes=(
+                max_cells if int(model_dpi) == _MINIAPP_MODEL_147246 else None
+            ),
         )
         return int(guess_dpi), int(model_dpi), result
 
@@ -1390,6 +1406,9 @@ def run_miniapp_cell_image_infer(
         apply_small_wbc_filter=False,
         use_elongated_aspect=True,
         skip_post_filters_if_cells_le=2,
+        lowres_wbc_cls_max_boxes=(
+            max_cells if int(best_model) == _MINIAPP_MODEL_147246 else None
+        ),
     )
     if not best.get("ok"):
         return best
@@ -1415,13 +1434,13 @@ def run_miniapp_cell_image_infer(
             best.pop("warning", None)
     cell_list = list(best.get("cell_list") or [])
     cells = list(best.get("cells") or [])
-    if len(cell_list) > _MINIAPP_MAX_CELLS:
+    if len(cell_list) > max_cells:
         kept_list, kept_cells = _miniapp_keep_near_center(
             cell_list,
             cells,
             int(best.get("orig_w") or 0),
             int(best.get("orig_h") or 0),
-            _MINIAPP_MAX_CELLS,
+            max_cells,
         )
         logger.info(
             "miniapp truncate cells %s -> %s near center",

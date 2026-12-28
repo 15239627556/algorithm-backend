@@ -4,8 +4,8 @@
 
 本进程就绪（/health 返回 200）后：
 1. POST {注册中心}/eureka/apps/{APP}
-2. GET  {注册中心}/eureka/apps ，取 config 实例的 homePageUrl
-3. GET  {homePageUrl}/{vip}/{profile}/{label}
+2. GET  {注册中心}/eureka/apps ，取 config 实例端口，拼到 yunwei_plat 主机上
+3. GET  {config地址}/{vip}/{profile}/{label}
 之后每 30 秒心跳；配置每 30 秒按 version 刷新。退出时先 OUT_OF_SERVICE，
 等待 yunwei_drain_seconds，再 DELETE。
 
@@ -279,6 +279,19 @@ def instance_home(inst: dict[str, Any]) -> str:
     return f"http://{ip}:{port_num(inst)}/"
 
 
+def plat_config_home(plat: str, port: int) -> str:
+    """用注册中心主机和 config 端口拼出统一配置地址，不用容器内网 IP。"""
+    text = (plat or "").strip()
+    if not text:
+        raise ValueError("empty eureka address")
+    parsed = urlparse(text if "://" in text else f"http://{text}")
+    host = parsed.hostname
+    if not host or int(port) <= 0:
+        raise ValueError("invalid config address")
+    scheme = parsed.scheme or "http"
+    return f"{scheme}://{host}:{int(port)}/"
+
+
 def iter_applications(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         return []
@@ -288,22 +301,22 @@ def iter_applications(payload: Any) -> list[dict[str, Any]]:
     return _as_list(body.get("application", []))
 
 
-def select_config_home(payload: Any, app_name: str) -> str:
-    """从 Eureka 应用列表里随机挑一个 UP 的 config 实例。"""
+def select_config_home(payload: Any, app_name: str, plat: str) -> str:
+    """从 Eureka 取 UP 的 config 端口，拼到注册中心主机上。"""
     want = (app_name or "").strip().upper()
-    homes: list[str] = []
+    ports: list[int] = []
     for app in iter_applications(payload):
         if str(app.get("name", "")).strip().upper() != want:
             continue
         for inst in _as_list(app.get("instance", [])):
             if str(inst.get("status", "UP")).strip().upper() != "UP":
                 continue
-            home = instance_home(inst)
-            if home:
-                homes.append(home)
-    if not homes:
+            port = port_num(inst)
+            if port > 0:
+                ports.append(port)
+    if not ports:
         raise LookupError(want)
-    return random.choice(homes)
+    return plat_config_home(plat, random.choice(ports))
 
 
 _SKIP_ADAPTER = (
@@ -523,7 +536,7 @@ def build_instance(
     base = f"http://{ip}:{port}"
     return {
         "instance": {
-            "instanceId": f"{ip}:{vip}:{port}",
+            "instanceId": f"{ip}:{port}",
             "hostName": ip,
             "app": app,
             "appGroupName": "APP",
@@ -1043,7 +1056,7 @@ class YunweiClient:
             raise self._http_status(resp, "GET", url)
         if resp.status_code != 200:
             raise self._http_status(resp, "GET", url)
-        return select_config_home(resp.json(), _CONFIG_SERVER_APP)
+        return select_config_home(resp.json(), _CONFIG_SERVER_APP, cfg.yunwei_plat)
 
     def _fetch_config(self, home: str) -> dict[str, Any]:
         url = config_url(

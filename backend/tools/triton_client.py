@@ -2110,6 +2110,7 @@ def _post_unified_pipeline_infer(
     test: bool = False,
     no_cls: bool | None = None,
     include_cscore: bool = False,
+    lowres_wbc_cls_max_boxes: int | None = None,
 ) -> dict[str, Any]:
     """POST /infer：multipart 传 image + dpi(actual_dpi) + slide_type + task。"""
     url = _pipeline_infer_url(endpoint=endpoint)
@@ -2127,13 +2128,17 @@ def _post_unified_pipeline_infer(
     # 推理端 no_cls 为字符串：true=不做分类，false=做分类；None 表示不传该字段
     if no_cls is not None:
         extra_form["no_cls"] = "true" if no_cls else "false"
+    # 147246 低倍分类最多处理的框数；仅小程序在模型档为 147246 时传入
+    if lowres_wbc_cls_max_boxes is not None and int(route_dpi) == 147246:
+        extra_form["lowres_wbc_cls_max_boxes"] = str(int(lowres_wbc_cls_max_boxes))
     logger.debug(
-        "unified /infer url=%s dpi=%s slide_type=%s task=%s no_cls=%s",
+        "unified /infer url=%s dpi=%s slide_type=%s task=%s no_cls=%s lowres_wbc_cls_max_boxes=%s",
         url,
         route_dpi,
         slide_type,
         task,
         extra_form.get("no_cls"),
+        extra_form.get("lowres_wbc_cls_max_boxes"),
     )
     return _post_multipart_pipeline_infer(
         url,
@@ -2167,6 +2172,7 @@ def infer(
     route_dpi: Optional[int] = None,
     no_cls: bool | None = None,
     filter_rbc_edge: bool = True,
+    lowres_wbc_cls_max_boxes: int | None = None,
 ) -> dict:
     """
     细胞检测推理。先 resolve_models 查 MODEL_TABLE，再 POST /infer（dpi=actual_dpi）。
@@ -2210,6 +2216,7 @@ def infer(
         test=test,
         no_cls=no_cls,
         include_cscore=_should_append_cscore(resolved, route_dpi),
+        lowres_wbc_cls_max_boxes=lowres_wbc_cls_max_boxes,
     )
 
     if family == "csf":

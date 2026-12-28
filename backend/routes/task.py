@@ -54,6 +54,20 @@ def _test_form(value: Optional[str]) -> bool:
     return s in ("1", "true", "yes", "on")
 
 
+def _cellularity_max_images_form(value: Optional[str]) -> int:
+    """小程序返回细胞数上限。不传或非法时默认 100。"""
+    if value is None:
+        return 100
+    text = str(value).strip()
+    if not text:
+        return 100
+    try:
+        n = int(text)
+    except (TypeError, ValueError):
+        return 100
+    return n if n > 0 else 100
+
+
 class _UploadAdapter:
     """兼容 TaskService 对 FileStorage 的 .read() / .filename 用法。"""
 
@@ -610,7 +624,7 @@ def analyze_cell_image(
         "仅为 MEG 时改用：靠边1%且长宽比>=4，或宽高均<10µm。"
         "不做 714756 小于 6 微米的有核过滤。"
         "按细胞 20 微米、框宽高中位数均值反推 DPI，小于等于 350000 时返回像素不足 warning。"
-        "最多返回 100 个细胞，留离原图中心最近的。"
+        "最多返回的细胞数由 _CELLULARITY_MAX_IMAGES 决定，不传默认 100，留离原图中心最近的。"
     ),
 )
 def analyze_cell_image_miniapp(
@@ -623,9 +637,14 @@ def analyze_cell_image_miniapp(
         "BM",
         description="涂片类型 BM/PB/CF，默认 BM",
     ),
+    _CELLULARITY_MAX_IMAGES: Optional[str] = Form(
+        None,
+        description="最多返回的细胞数，不传默认 100；例如传 200 则最多返回 200 个",
+    ),
 ):
     return taskService.get_miniapp_cell_image_result(
         _UploadAdapter(image_file),
         target_cell_types,
         smear_type,
+        _cellularity_max_images_form(_CELLULARITY_MAX_IMAGES),
     )
