@@ -374,7 +374,7 @@ _redoc = "/redoc" if is_doc else None
 
 
 def _resolve_app_version() -> str:
-    """有 manifest.json 时用其中的 version，否则用 config.sufa_version。"""
+    """有 manifest.json 时用 version+name，否则用 config.sufa_version。"""
     path = os.path.join(root_dir, "manifest.json")
     if not os.path.isfile(path):
         return sufa_version
@@ -387,11 +387,15 @@ def _resolve_app_version() -> str:
         )
         return sufa_version
     version = ""
+    name = ""
     if isinstance(payload, dict):
         version = str(payload.get("version") or "").strip()
+        name = str(payload.get("name") or "").strip()
     if not version:
         app_logger.warning("manifest.json has no version, keep sufa_version: %s", path)
         return sufa_version
+    if name:
+        return f"{version}+{name}"
     return version
 
 
