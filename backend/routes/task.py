@@ -562,7 +562,12 @@ async def global_image_analysis(
 @task.post(
     "/analyze_cell_image",
     summary="细胞图像分析",
-    description="任务模式：task_id+position；单张识别：dpi+algorithm_types必填",
+    description=(
+        "任务模式：task_id+position；单张识别：dpi+algorithm_types必填。"
+        "成功时返回 cell_list，以及瓦片区域评分 scores："
+        "每条 [lx, ly, w, h, score, grade]，坐标相对原图。"
+        "低倍 147246 才有评分，其余档 scores 为空列表。"
+    ),
 )
 def analyze_cell_image(
     image_file: UploadFile = File(..., description="图像文件（.jpg格式）"),

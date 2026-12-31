@@ -96,6 +96,21 @@ def _ensure_json_serializable(obj):
         return []
 
 
+def _tile_region_scores(scores) -> list:
+    """
+    瓦片区域评分，约定每条 [lx, ly, w, h, score, grade]。
+    高倍 / 巨核档 infer 的 scores 是细胞框置信度（一维浮点），不作为瓦片评分返回。
+    """
+    serialized = _ensure_json_serializable(scores or [])
+    if not serialized or not isinstance(serialized[0], (list, tuple)):
+        return []
+    return [
+        list(row)
+        for row in serialized
+        if isinstance(row, (list, tuple)) and len(row) >= 5
+    ]
+
+
 def _task_info_path(task_id: str) -> str:
     return os.path.join(upload_folder, f"{task_id}.info.json")
 
@@ -2260,6 +2275,8 @@ class TaskService:
             "ret_desc": RetDesc.API_SUCCESS.value,
             "cell_count": len(cell_list),
             "cell_list": cell_list,
+            # 坐标已映回原图像素；低倍 cscore 才有区域评分，其余档为空列表。
+            "scores": _tile_region_scores(result.get("scores")),
         }
         if result.get("warning"):
             response["warning"] = result["warning"]

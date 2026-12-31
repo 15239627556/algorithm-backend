@@ -149,6 +149,9 @@ save_heatmap = _as_switch(_setting_raw("SAVE_HEATMAP", "0"))
 # 白平衡，默认 "1"。开启后，单张识别会先白平衡，再把结果图发给推理服务。平扫不走这里。
 white_balance_switch = _as_switch(_setting_raw("WHITE_BALANCE_SWITCH", "1"))
 
+# Triton 显存/模型巡检日志与 /triton-status 页面。默认 "1" 开启；"0" 关闭记录和页面。
+triton_status_switch = _as_switch(_setting_raw("TRITON_STATUS_SWITCH", "1"))
+
 
 def _optional_float_env(name: str) -> float | None:
     """环境变量为空则返回 None，表示该项不配置。"""
@@ -301,7 +304,7 @@ yunwei_plat = os.environ.get("YUNWEI_PLAT", "").strip()
 # 需要启动运维平台注册时设置环境变量：YUNWEI_PLAT=http://192.168.31.80:9000/
 sufa_name = "SUANFA_AI"
 # manifest.json 没有 version 时才回退到这里；有 version 时实际用 version+name
-sufa_version = "v1.1.14"
+sufa_version = "v1.1.15"
 # 是否显示文档
 is_doc = True
 

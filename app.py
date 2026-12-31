@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.routes.ImgFilter import ImgFilter
 from backend.routes.task import task
+from backend.routes.triton_status import router as triton_status_router
 from backend.tools.pipeline_guard import (
     collect_inference_health,
     is_circuit_open,
@@ -358,7 +359,21 @@ async def lifespan(_app: FastAPI):
     except Exception:
         app_logger.exception("运维平台注册线程启动失败")
 
+    try:
+        from backend.tools.triton_status_monitor import start_triton_status_monitor
+
+        start_triton_status_monitor()
+    except Exception:
+        app_logger.exception("Triton 状态巡检启动失败")
+
     yield
+
+    try:
+        from backend.tools.triton_status_monitor import stop_triton_status_monitor
+
+        stop_triton_status_monitor()
+    except Exception:
+        app_logger.exception("Triton 状态巡检停止失败")
 
     try:
         from backend.tools.yunwei_client import stop_yunwei
@@ -422,6 +437,7 @@ app.add_middleware(
 app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 app.include_router(task)
 app.include_router(ImgFilter)
+app.include_router(triton_status_router)
 # 最外层包访问日志（add_middleware 对纯 ASGI 类也可用）
 app.add_middleware(AccessLogMiddleware)
 

@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Triton 显存与模型</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --ink: #1d2939;
+      --muted: #667085;
+      --line: #e4e7ec;
+      --blue: #175cd3;
+      --scan: #d6e4ff;
+      --x100: #fde7c7;
+      --scan-bar: #2e90fa;
+      --x100-bar: #f79009;
+      --meg: #dc6803;
+      --global: #667085;
+      --cell: #7a5af8;
+      --load: #12b76a;
+      --unload: #f04438;
+      --red: #b42318;
+      --green: #067647;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 14px/1.45 "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding: 18px 24px 8px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .sub { color: var(--muted); margin-top: 4px; font-size: 13px; max-width: 760px; word-break: break-all; }
+    .toolbar { display: flex; gap: 10px; flex-wrap: nowrap; align-items: center; flex-shrink: 0; }
+    button, select {
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+    button.danger { color: var(--red); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    main { padding: 0 24px 28px; }
+    .msg { min-height: 20px; color: #b54708; margin-bottom: 8px; }
+    .msg.err { color: var(--red); }
+    .gpu-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .gpu-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      cursor: pointer;
+      background: #fff;
+    }
+    .gpu-card.active { border-color: #175cd3; box-shadow: inset 0 0 0 1px #175cd3; }
+    .gpu-card .name { font-weight: 700; }
+    .gpu-card .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .gpu-card .free { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(140px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+    .stat .label { color: var(--muted); font-size: 12px; }
+    .stat .value { font-size: 22px; font-weight: 700; margin-top: 2px; }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 16px;
+      color: var(--muted);
+      font-size: 12px;
+      margin: 4px 0 8px;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+    .line { width: 18px; height: 0; border-top: 2px solid var(--blue); display: inline-block; }
+    .dash { width: 18px; height: 0; border-top: 2px dashed var(--red); display: inline-block; }
+    canvas { width: 100%; height: 620px; display: block; border: 1px solid var(--line); }
+    h2 { margin: 18px 0 8px; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 12px;
+      background: #f2f4f7;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .badge.on { background: #dcfae6; color: var(--green); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Triton 显存与模型时间轴</h1>
+      <div class="sub" id="subtitle">读取巡检日志，对照 manifest.json 操作模型</div>
+    </div>
+    <div class="toolbar">
+      <label>GPU <select id="gpu"></select></label>
+      <label>时间范围
+        <select id="hours">
+          <option value="1">最近 1 小时</option>
+          <option value="6" selected>最近 6 小时</option>
+          <option value="24">最近 24 小时</option>
+        </select>
+      </label>
+      <button id="refresh" class="primary">刷新</button>
+    </div>
+  </header>
+  <main>
+    <div class="msg" id="msg"></div>
+    <section class="gpu-cards" id="gpuCards"></section>
+    <section class="stats">
+      <div class="stat"><div class="label">剩余显存</div><div class="value" id="free">-</div></div>
+      <div class="stat"><div class="label">已用 / 总计</div><div class="value" id="used">-</div></div>
+      <div class="stat"><div class="label">当前 READY 模型</div><div class="value" id="readyCount">-</div></div>
+      <div class="stat"><div class="label">最近采样</div><div class="value" id="sampleTime" style="font-size:16px">-</div></div>
+    </section>
+    <div class="legend">
+      <span><i class="line"></i>Triton 实测剩余显存</span>
+      <span><i class="dash"></i>平扫加载门槛 6.7GB</span>
+      <span><i class="swatch" style="background:#d6e4ff"></i>平扫</span>
+      <span><i class="swatch" style="background:#fde7c7"></i>百倍</span>
+      <span><i class="swatch" style="background:#2e90fa"></i>平扫模型</span>
+      <span><i class="swatch" style="background:#f79009"></i>百倍白细胞</span>
+      <span><i class="swatch" style="background:#dc6803"></i>百倍巨核</span>
+      <span><i class="swatch" style="background:#667085"></i>全局</span>
+      <span><i class="swatch" style="background:#7a5af8"></i>增生</span>
+      <span style="color:#12b76a">▲ 加载</span>
+      <span style="color:#f04438">▼ 卸载</span>
+    </div>
+    <canvas id="timeline" width="1600" height="620"></canvas>
+    <h2>manifest.json 模型</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>状态</th><th>模型</th><th>DPI</th><th>玻片</th><th>任务</th><th>显存</th><th>依赖</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="models"></tbody>
+    </table>
+  </main>
+  <script>
+    const LABELS = {
+      "GLOBAL-IMAGE-ANALYSIS": "全局分析",
+      "GLOBAL-IMAGE-HEAD-DIR": "全局方向",
+      "LOWRES-WBC-DET": "平扫白细胞",
+      "LOWRES-MEG-DET": "平扫巨核检测",
+      "LOWRES-MEG-CLS": "平扫巨核分类",
+      "LOWRES-BM-CSCORE": "平扫评分",
+      "LOWRES-PB-CSCORE": "平扫评分",
+      "LOWRES-CELLULARITY": "增生",
+      "HIGHRES-WBC-DET": "百倍白细胞检测",
+      "HIGHRES-WBC-CLS": "百倍白细胞分类",
+      "HIGHRES-MEG-DET": "百倍巨核检测",
+      "HIGHRES-MEG-CLS": "百倍巨核分类",
+      "HIGHRES-RBC-DET": "百倍红细胞检测",
+      "HIGHRES-RBC-CLS": "百倍红细胞分类",
+      "HIGHRES-PLAT-DET": "百倍血小板检测",
+      "HIGHRES-PLAT-CLS": "百倍血小板分类",
+      "HIGHRES-CSF-WBC-CLS": "脑脊液白细胞分类",
+      "CSF-35000-WBC": "脑脊液白细胞",
+      "CSF-71000-WBC": "脑脊液白细胞"
+    };
+    const ORDER = Object.keys(LABELS);
+    const gpuSel = document.getElementById("gpu");
+    const hoursSel = document.getElementById("hours");
+    const msgEl = document.getElementById("msg");
+    let busy = false;
+    let tableSig = "";
+    let samples = [];
+    let cursor = "";
+    let fullReload = true;
+    let refreshSeq = 0;
+
+    function gpuId() { return Number(gpuSel.value || 0); }
+    function hours() { return Number(hoursSel.value || 6); }
+    function setMsg(text, err) {
+      msgEl.textContent = text || "";
+      msgEl.className = err ? "msg err" : "msg";
+    }
+    function num(value) {
+      if (value == null || value === "") return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    }
+    function gb(value) {
+      const n = num(value);
+      return n == null ? "-" : n.toFixed(2) + " GB";
+    }
+    function list(value) {
+      return Array.isArray(value) ? value.join(", ") : (value || "");
+    }
+    function selectedGpu(snapshot) {
+      const gpus = (snapshot && snapshot.gpus) || [];
+      return gpus.find(item => Number(item.gpu_id) === gpuId()) || null;
+    }
+    function switchGpu(id) {
+      gpuSel.value = String(id);
+      fullReload = true;
+      samples = [];
+      cursor = "";
+      refresh();
+    }
+    function renderGpuCards(snapshot, catalog) {
+      const host = document.getElementById("gpuCards");
+      const gpus = (snapshot && snapshot.gpus) || [];
+      host.innerHTML = "";
+      gpus.forEach(gpu => {
+        const card = document.createElement("div");
+        const active = Number(gpu.gpu_id) === gpuId();
+        card.className = "gpu-card" + (active ? " active" : "");
+        const title = (catalog || []).find(item => Number(item.gpu_id) === Number(gpu.gpu_id));
+        const name = (title && title.name) || gpu.name || ("gpu" + gpu.gpu_id);
+        card.innerHTML = `
+          <div class="name">gpu${gpu.gpu_id} · ${name}</div>
+          <div class="meta">${gpu.gpu_uuid || "未配置 GPU_UUID"} · READY ${(gpu.models || []).length}</div>
+          <div class="free">${gpu.ok ? gb(gpu.mem_free_gb) : "查询失败"}</div>
+          <div class="meta">${gpu.ok ? ("已用 " + gb(gpu.mem_used_gb) + " / " + gb(gpu.mem_total_gb)) : (gpu.error || "")}</div>`;
+        card.onclick = () => { if (!active) switchGpu(gpu.gpu_id); };
+        host.appendChild(card);
+      });
+    }
+    function modelColor(name) {
+      if (name === "LOWRES-CELLULARITY") return "#7a5af8";
+      if (name.startsWith("LOWRES")) return "#2e90fa";
+      if (name.startsWith("HIGHRES-MEG")) return "#dc6803";
+      if (name.startsWith("HIGHRES")) return "#f79009";
+      if (name.startsWith("GLOBAL")) return "#667085";
+      return "#7a5af8";
+    }
+    function phaseOf(models) {
+      if ((models || []).some(name => name.startsWith("LOWRES") && name !== "LOWRES-CELLULARITY")) return "scan";
+      if ((models || []).some(name => name.startsWith("HIGHRES"))) return "x100";
+      return "";
+    }
+    function phaseSegments(points) {
+      const segs = [];
+      if (!points.length) return segs;
+      let start = 0;
+      let slide = 0;
+      let last = "";
+      const flush = (endIndex) => {
+        const kind = phaseOf(points[start].models);
+        if (!kind) return;
+        if (kind === "scan" && last !== "scan") slide += 1;
+        const label = kind === "scan"
+          ? (slide ? "第" + slide + "张平扫" : "平扫")
+          : (slide ? "第" + slide + "张百倍" : "百倍");
+        segs.push({
+          start: points[start].ts.getTime(),
+          end: points[endIndex].ts.getTime(),
+          kind,
+          label
+        });
+        last = kind;
+      };
+      for (let i = 1; i < points.length; i++) {
+        if (phaseOf(points[i].models) === phaseOf(points[start].models)) continue;
+        flush(i);
+        start = i;
+      }
+      flush(points.length - 1);
+      return segs;
+    }
+
+    function renderCurrent(data) {
+      const snap = data.snapshot || {};
+      const gpu = selectedGpu(snap);
+      const meta = [data.manifest_version, data.manifest_name].filter(Boolean).join(" + ");
+      document.getElementById("subtitle").textContent =
+        (meta ? meta + " · " : "") + "当前 gpu" + gpuId() + " · 巡检日志 " + (data.log_path || "") + " · 每 5 秒增量刷新";
+      renderGpuCards(snap, data.gpus || []);
+      if (!gpu) {
+        document.getElementById("free").textContent = "-";
+        document.getElementById("used").textContent = "-";
+        document.getElementById("readyCount").textContent = "-";
+        document.getElementById("sampleTime").textContent = "-";
+        setMsg("没有 GPU 状态", true);
+      } else {
+        document.getElementById("free").textContent = gb(gpu.mem_free_gb);
+        document.getElementById("used").textContent = gb(gpu.mem_used_gb) + " / " + gb(gpu.mem_total_gb);
+        document.getElementById("readyCount").textContent = (gpu.models || []).length;
+        document.getElementById("sampleTime").textContent = (snap.ts || "").replace("T", " ");
+        if (!gpu.ok) setMsg(gpu.error || "查询失败", true);
+        else if (msgEl.classList.contains("err")) setMsg("");
+      }
+      const sig = JSON.stringify((data.models || []).map(model => [model.name, !!model.loaded, !!model.in_manifest, busy]));
+      if (sig === tableSig) return;
+      tableSig = sig;
+      const body = document.getElementById("models");
+      body.innerHTML = "";
+      (data.models || []).forEach(model => {
+        const tr = document.createElement("tr");
+        const loaded = !!model.loaded;
+        tr.innerHTML = `
+          <td><span class="badge ${loaded ? "on" : ""}">${loaded ? "已加载" : "未加载"}</span></td>
+          <td>${LABELS[model.name] ? LABELS[model.name] + " · " : ""}${model.name}${model.in_manifest ? "" : " <span class='badge'>日志中</span>"}</td>
+          <td>${model.dpi || "-"}</td>
+          <td>${list(model.slide_type) || "-"}</td>
+          <td>${list(model.task) || "-"}</td>
+          <td>${model.memory_usage_gb ? model.memory_usage_gb + " GB" : "-"}</td>
+          <td>${list(model.depends_on) || "-"}</td>
+          <td></td>`;
+        const cell = tr.lastElementChild;
+        if (model.in_manifest) {
+          const loadBtn = document.createElement("button");
+          loadBtn.className = "primary";
+          loadBtn.textContent = "加载";
+          loadBtn.disabled = loaded || busy;
+          loadBtn.onclick = () => operate("load", model.name);
+          const unloadBtn = document.createElement("button");
+          unloadBtn.className = "danger";
+          unloadBtn.textContent = "卸载";
+          unloadBtn.disabled = !loaded || busy;
+          unloadBtn.onclick = () => operate("unload", model.name);
+          cell.append(loadBtn, document.createTextNode(" "), unloadBtn);
+        } else {
+          const unloadBtn = document.createElement("button");
+          unloadBtn.className = "danger";
+          unloadBtn.textContent = "卸载";
+          unloadBtn.disabled = busy;
+          unloadBtn.onclick = () => operate("unload", model.name);
+          cell.append(unloadBtn);
+        }
+        body.appendChild(tr);
+      });
+    }
+
+    function pointsOf(rows) {
+      return rows.map(item => {
+        const gpu = selectedGpu(item) || ((item.gpus || [])[0] || {});
+        return {
+          ts: new Date(item.ts),
+          rawTs: item.ts,
+          free: num(gpu.mem_free_gb),
+          models: gpu.models || [],
+          ok: gpu.ok !== false
+        };
+      }).filter(item => !Number.isNaN(item.ts.getTime()));
+    }
+
+    function trimSamples() {
+      const cutoff = Date.now() - hours() * 3600 * 1000;
+      samples = samples.filter(item => new Date(item.ts).getTime() >= cutoff);
+    }
+
+    function mergeSamples(rows) {
+      const seen = new Set(samples.map(item => item.ts));
+      rows.forEach(item => {
+        if (!seen.has(item.ts)) {
+          samples.push(item);
+          seen.add(item.ts);
+        }
+      });
+      samples.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+      trimSamples();
+      if (samples.length) cursor = samples[samples.length - 1].ts;
+    }
+
+    function drawTimeline(points) {
+      const canvas = document.getElementById("timeline");
+      const dpr = window.devicePixelRatio || 1;
+      const width = canvas.clientWidth || 1200;
+      const height = 620;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+
+      const names = [];
+      const seen = new Set();
+      ORDER.forEach(name => {
+        if (points.some(point => point.models.includes(name))) {
+          names.push(name);
+          seen.add(name);
+        }
+      });
+      points.forEach(point => point.models.forEach(name => {
+        if (!seen.has(name)) {
+          names.push(name);
+          seen.add(name);
+        }
+      }));
+
+      const pad = { l: 118, r: 18, t: 18 };
+      const vramH = 230;
+      const phaseH = 42;
+      const gap = 22;
+      const rowH = 22;
+      const phaseTop = pad.t + vramH + 10;
+      const ganttTop = phaseTop + phaseH + gap;
+      const ganttH = names.length ? names.length * rowH + 24 : 40;
+      canvas.style.height = (ganttTop + ganttH + 28) + "px";
+      canvas.height = Math.floor((ganttTop + ganttH + 28) * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (points.length < 2) {
+        ctx.fillStyle = "#667085";
+        ctx.font = "13px Microsoft YaHei";
+        ctx.fillText("日志样本还不够，巡检启动后会按时间轴画出剩余显存和模型驻留", pad.l, 80);
+        return;
+      }
+
+      const t0 = points[0].ts.getTime();
+      const t1 = points[points.length - 1].ts.getTime() || t0 + 1;
+      const xOf = ts => pad.l + (width - pad.l - pad.r) * ((ts - t0) / (t1 - t0));
+      const values = points.map(p => p.free).filter(v => v != null);
+      const ymax = Math.max(10, ...(values.length ? values : [10]));
+      const yOf = value => pad.t + vramH * (1 - Number(value) / ymax);
+
+      const phases = phaseSegments(points);
+      for (let i = 0; i < points.length; i++) {
+        const phase = phaseOf(points[i].models);
+        if (!phase) continue;
+        const x1 = xOf(points[i].ts.getTime());
+        const x2 = xOf((points[i + 1] ? points[i + 1].ts : points[i].ts).getTime());
+        ctx.fillStyle = phase === "scan" ? "#d6e4ff" : "#fde7c7";
+        ctx.fillRect(x1, pad.t, Math.max(1, x2 - x1), vramH);
+        ctx.fillRect(x1, ganttTop, Math.max(1, x2 - x1), ganttH);
+      }
+      phases.forEach(seg => {
+        const x1 = xOf(seg.start);
+        const x2 = xOf(seg.end);
+        if (x2 - x1 < 36) return;
+        ctx.fillStyle = "#344054";
+        ctx.font = "bold 12px Microsoft YaHei";
+        ctx.textAlign = "center";
+        ctx.fillText(seg.kind === "scan" ? "平扫" : "百倍", (x1 + x2) / 2, pad.t + 16);
+        ctx.textAlign = "left";
+      });
+
+      ctx.strokeStyle = "#e4e7ec";
+      ctx.fillStyle = "#667085";
+      ctx.font = "12px Microsoft YaHei";
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + vramH * i / 4;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(width - pad.r, y);
+        ctx.stroke();
+        ctx.fillText((ymax * (1 - i / 4)).toFixed(1), 8, y + 4);
+      }
+      ctx.fillText("剩余显存 GB", 8, pad.t - 4);
+
+      if (ymax >= 6.7) {
+        const y = yOf(6.7);
+        ctx.strokeStyle = "#b42318";
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(width - pad.r, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#b42318";
+        ctx.fillText("加载门槛 6.7GB", width - pad.r - 108, y - 6);
+      }
+
+      if (values.length) {
+        ctx.beginPath();
+        ctx.strokeStyle = "#175cd3";
+        ctx.lineWidth = 2;
+        let started = false;
+        points.forEach(point => {
+          if (point.free == null) return;
+          const x = xOf(point.ts.getTime());
+          const y = yOf(point.free);
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      } else {
+        ctx.fillStyle = "#667085";
+        ctx.fillText("这段时间没有读到剩余显存", pad.l, pad.t + vramH / 2);
+      }
+
+      ctx.fillStyle = "#344054";
+      ctx.font = "12px Microsoft YaHei";
+      ctx.fillText("平扫 / 百倍", 8, phaseTop + 26);
+      ctx.fillStyle = "#eaecf0";
+      ctx.fillRect(pad.l, phaseTop + 10, width - pad.l - pad.r, 22);
+      if (!phases.length) {
+        ctx.fillStyle = "#667085";
+        ctx.fillText("这段时间没有平扫或百倍", pad.l + 8, phaseTop + 26);
+      }
+      phases.forEach(seg => {
+        const x1 = xOf(seg.start);
+        const x2 = Math.max(x1 + 2, xOf(seg.end));
+        ctx.fillStyle = seg.kind === "scan" ? "#2e90fa" : "#f79009";
+        ctx.fillRect(x1, phaseTop + 10, x2 - x1, 22);
+        if (x2 - x1 >= 52) {
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 12px Microsoft YaHei";
+          ctx.textAlign = "center";
+          ctx.fillText(seg.label, (x1 + x2) / 2, phaseTop + 26);
+          ctx.textAlign = "left";
+        }
+      });
+
+      if (!names.length) {
+        ctx.fillStyle = "#667085";
+        ctx.fillText("这段时间 Triton 里没有 READY 模型", pad.l, ganttTop + 22);
+      }
+      names.forEach((name, index) => {
+        const y = ganttTop + 8 + index * rowH;
+        ctx.fillStyle = "#344054";
+        ctx.font = "12px Microsoft YaHei";
+        ctx.fillText(LABELS[name] || name, 8, y + 12);
+        let start = null;
+        const flush = (endTs, closed) => {
+          if (start == null) return;
+          const x1 = xOf(start);
+          const x2 = xOf(endTs);
+          ctx.fillStyle = modelColor(name);
+          ctx.fillRect(x1, y + 3, Math.max(2, x2 - x1), 12);
+          start = null;
+        };
+        points.forEach((point, idx) => {
+          const on = point.models.includes(name);
+          const prev = idx > 0 ? points[idx - 1].models.includes(name) : false;
+          if (on && start == null) start = point.ts.getTime();
+          if (on && !prev) {
+            ctx.fillStyle = "#12b76a";
+            ctx.beginPath();
+            const x = xOf(point.ts.getTime());
+            ctx.moveTo(x, y);
+            ctx.lineTo(x - 4, y - 6);
+            ctx.lineTo(x + 4, y - 6);
+            ctx.fill();
+          }
+          if (!on && prev) {
+            ctx.fillStyle = "#f04438";
+            ctx.beginPath();
+            const x = xOf(point.ts.getTime());
+            ctx.moveTo(x, y + 18);
+            ctx.lineTo(x - 4, y + 24);
+            ctx.lineTo(x + 4, y + 24);
+            ctx.fill();
+          }
+          if (!on && start != null) flush(point.ts.getTime());
+          if (on && idx === points.length - 1) flush(point.ts.getTime());
+        });
+      });
+
+      ctx.fillStyle = "#667085";
+      ctx.font = "12px Microsoft YaHei";
+      const ticks = 6;
+      for (let i = 0; i <= ticks; i++) {
+        const ts = t0 + (t1 - t0) * i / ticks;
+        const x = xOf(ts);
+        const label = new Date(ts).toTimeString().slice(0, 8);
+        ctx.fillText(label, Math.min(width - 70, Math.max(pad.l, x - 24)), ganttTop + ganttH + 16);
+      }
+    }
+
+    async function refresh() {
+      const seq = ++refreshSeq;
+      const id = gpuId();
+      const span = hours();
+      const incremental = !fullReload && cursor;
+      try {
+        const historyUrl = incremental
+          ? `/api/v1/triton_status/history?hours=${span}&gpu_id=${id}&after=${encodeURIComponent(cursor)}`
+          : `/api/v1/triton_status/history?hours=${span}&gpu_id=${id}`;
+        const [currentRes, historyRes] = await Promise.all([
+          fetch(`/api/v1/triton_status/current?gpu_id=${id}`),
+          fetch(historyUrl)
+        ]);
+        if (seq !== refreshSeq || id !== gpuId()) return;
+        if (currentRes.status === 404 || historyRes.status === 404) throw new Error("Triton 状态页已关闭");
+        if (!currentRes.ok || !historyRes.ok) throw new Error("接口返回 " + currentRes.status);
+        const current = await currentRes.json();
+        const history = await historyRes.json();
+        if (seq !== refreshSeq || id !== gpuId()) return;
+        const gpuList = current.gpus || [];
+        const count = gpuList.length || current.gpu_count || 1;
+        const labels = [];
+        for (let i = 0; i < count; i++) {
+          const item = gpuList[i] || {};
+          const gpuIndex = item.gpu_id != null ? item.gpu_id : i;
+          labels.push("gpu" + gpuIndex + (item.name ? " · " + item.name : ""));
+        }
+        const currentLabels = Array.from(gpuSel.options).map(option => option.textContent);
+        if (currentLabels.join("|") !== labels.join("|")) {
+          const keep = gpuSel.value || "0";
+          gpuSel.innerHTML = "";
+          labels.forEach((label, i) => {
+            const item = gpuList[i] || {};
+            const option = document.createElement("option");
+            option.value = String(item.gpu_id != null ? item.gpu_id : i);
+            option.textContent = label;
+            gpuSel.appendChild(option);
+          });
+          gpuSel.value = keep;
+        }
+        renderCurrent(current);
+        if (incremental) mergeSamples(history.samples || []);
+        else {
+          samples = history.samples || [];
+          cursor = history.cursor || (samples.length ? samples[samples.length - 1].ts : "");
+          trimSamples();
+        }
+        fullReload = false;
+        drawTimeline(pointsOf(samples));
+      } catch (err) {
+        if (seq !== refreshSeq || id !== gpuId()) return;
+        setMsg(String(err && err.message || err), true);
+      }
+    }
+
+    async function operate(action, name) {
+      if (busy) return;
+      busy = true;
+      tableSig = "";
+      setMsg(action === "load" ? "正在加载 " + name : "正在卸载 " + name, false);
+      try {
+        const res = await fetch(`/api/v1/triton_status/${action}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, gpu_id: gpuId() })
+        });
+        const data = await res.json();
+        if (data.ret_code !== 200) setMsg(data.ret_desc || data.reason || "操作失败", true);
+        else setMsg(name + (action === "load" ? " 已加载" : " 已卸载"), false);
+      } catch (err) {
+        setMsg(String(err && err.message || err), true);
+      } finally {
+        busy = false;
+        tableSig = "";
+        await refresh();
+      }
+    }
+
+    document.getElementById("refresh").onclick = () => { fullReload = true; refresh(); };
+    gpuSel.onchange = () => switchGpu(gpuSel.value);
+    hoursSel.onchange = () => { fullReload = true; samples = []; cursor = ""; refresh(); };
+    const defaultGpu = document.createElement("option");
+    defaultGpu.value = "0";
+    defaultGpu.textContent = "gpu0";
+    gpuSel.appendChild(defaultGpu);
+    refresh();
+    setInterval(refresh, 5000);
+    window.addEventListener("resize", () => drawTimeline(pointsOf(samples)));
+  </script>
+</body>
+</html>
